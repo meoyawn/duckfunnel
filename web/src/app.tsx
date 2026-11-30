@@ -1,5 +1,13 @@
 import type { JSX } from "@solidjs/web"
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  Show,
+  Switch,
+} from "solid-js"
 import { type Config, get, post, type Project } from "./api.ts"
 import { AccountPage } from "./pages/account.tsx"
 import { ActivePage } from "./pages/active.tsx"
@@ -15,7 +23,7 @@ import { SettingsPage } from "./pages/settings.tsx"
 import { SignInPage } from "./pages/sign-in.tsx"
 import { follow, go, href, url } from "./router.ts"
 import { createSession, type SessionState } from "./session.ts"
-import { Empty, Mark, Report } from "./ui.tsx"
+import { Empty, Mark, ProjectMark, Report } from "./ui.tsx"
 
 const PAGES = [
   ["", "Overview"],
@@ -98,6 +106,15 @@ function Shell(props: {
   )
   const page = () => (props.segments[0] === "p" ? (props.segments[2] ?? "") : "")
   const inAccount = () => props.segments[0] === "account"
+  createEffect(
+    () => [project()?.name, project()?.logo] as const,
+    ([name, logo]) => {
+      document.title = name ? `${name} · duckfunnel` : "duckfunnel"
+      document
+        .querySelector('link[rel="icon"]')
+        ?.setAttribute("href", logo ?? "/icon.svg")
+    },
+  )
   async function leave() {
     await post("/api/sign-out")
     go("/")
@@ -110,9 +127,15 @@ function Shell(props: {
       </a>
       <aside class={["side", { open: open() }]}>
         <div class="side-head">
-          <a class="brand" href="/">
-            <Mark />
-            duckfunnel
+          <a class="brand" href={project() ? `/p/${project()?.slug}` : "/"}>
+            <Show when={project()} fallback={<><Mark />duckfunnel</>}>
+              {current => (
+                <>
+                  <ProjectMark logo={current().logo} />
+                  <span>{current().name}</span>
+                </>
+              )}
+            </Show>
           </a>
           <button
             type="button"
@@ -177,6 +200,10 @@ function Shell(props: {
                 Sign out
               </button>
             </li>
+            <li class="made-with">
+              <Mark />
+              duckfunnel
+            </li>
           </ul>
         </nav>
       </aside>
@@ -198,6 +225,7 @@ function Shell(props: {
                 project={current()}
                 page={page()}
                 rest={props.segments.slice(3)}
+                onChanged={props.state.reload}
               />
             )}
           </Show>
@@ -212,6 +240,7 @@ function ProjectPage(props: {
   project: Project
   page: string
   rest: string[]
+  onChanged: () => void
 }): JSX.Element {
   const slug = () => props.project.slug
   const changes = () => CHANGES.includes(props.project.role)
@@ -250,7 +279,11 @@ function ProjectPage(props: {
         {id => <PersonPage slug={slug()} id={id()} canHide={changes()} />}
       </Match>
       <Match when={props.page === "settings"}>
-        <SettingsPage project={props.project} config={config} />
+        <SettingsPage
+          project={props.project}
+          config={config}
+          onChanged={props.onChanged}
+        />
       </Match>
     </Switch>
   )

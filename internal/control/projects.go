@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/meoyawn/duckfunnel/internal/domain"
@@ -31,10 +33,12 @@ var clientName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // Project is one product whose events are kept together.
 type Project struct {
-	ID       string
-	Slug     string
-	Name     string
-	Config   domain.Config
+	ID     string
+	Slug   string
+	Name   string
+	Config domain.Config
+	// Logo tells the project's logo from the one before; empty when it has none.
+	Logo     string
 	emailKey []byte
 }
 
@@ -55,11 +59,12 @@ func (s *Store) NewProject(ctx context.Context, slug, name, ownerID string) (*Pr
 	if _, err := uuid.Parse(slug); err == nil {
 		return nil, fmt.Errorf("project slug %q looks like an ID", slug)
 	}
-	if strings.TrimSpace(name) == "" {
-		return nil, fmt.Errorf("project name %q is empty", name)
+	name, err := projectName(name)
+	if err != nil {
+		return nil, err
 	}
 	project := &Project{
-		ID: newID(), Slug: slug, Name: strings.TrimSpace(name), Config: domain.DefaultConfig(),
+		ID: newID(), Slug: slug, Name: name, Config: domain.DefaultConfig(),
 		emailKey: make([]byte, secretBytes),
 	}
 	// crypto/rand never returns an error.
@@ -88,6 +93,15 @@ func (s *Store) NewProject(ctx context.Context, slug, name, ownerID string) (*Pr
 	return project, nil
 }
 
+func projectName(name string) (string, error) {
+	const longest = 60
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > longest || strings.ContainsFunc(name, unicode.IsControl) {
+		return "", fmt.Errorf("project name %q must be 1 to %d characters on one line", name, longest)
+	}
+	return name, nil
+}
+
 func taken(err error, name string) error {
 	if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 		return fmt.Errorf("%q: %w", name, ErrTaken)
@@ -95,11 +109,17 @@ func taken(err error, name string) error {
 	return err
 }
 
-const projectColumns = "SELECT p.id, p.slug, p.name, p.config, p.email_key FROM projects AS p "
+const (
+	projectColumns = "p.id, p.slug, p.name, p.config, p.email_key, coalesce(l.version, '')"
+	projectTables  = "projects AS p LEFT JOIN logos AS l ON l.project_id IS p.id"
+	selectProject  = "SELECT " + projectColumns + " FROM " + projectTables + " "
+)
 
-func scanProject(row scanner, project *Project) error {
+// scanProject reads a project's columns, and whatever is selected after them.
+func scanProject(row scanner, project *Project, more ...any) error {
 	var config string
-	if err := row.Scan(&project.ID, &project.Slug, &project.Name, &config, &project.emailKey); err != nil {
+	columns := []any{&project.ID, &project.Slug, &project.Name, &config, &project.emailKey, &project.Logo}
+	if err := row.Scan(append(columns, more...)...); err != nil {
 		return err
 	}
 	return json.Unmarshal([]byte(config), &project.Config)
@@ -107,14 +127,14 @@ func scanProject(row scanner, project *Project) error {
 
 // Projects lists every project.
 func (s *Store) Projects(ctx context.Context) ([]Project, error) {
-	return list(ctx, s.db, projectColumns+"ORDER BY p.created", nil,
+	return list(ctx, s.db, selectProject+"ORDER BY p.created", nil,
 		func(rows *sql.Rows, each *Project) error { return scanProject(rows, each) })
 }
 
 // Project reads a project by ID or slug.
 func (s *Store) Project(ctx context.Context, key string) (*Project, error) {
 	project := &Project{}
-	row := s.db.QueryRowContext(ctx, projectColumns+"WHERE p.id IS ? OR p.slug IS ?", key, key)
+	row := s.db.QueryRowContext(ctx, selectProject+"WHERE p.id IS ? OR p.slug IS ?", key, key)
 	if err := scanProject(row, project); err != nil {
 		return nil, missing(err)
 	}
@@ -133,6 +153,37 @@ func (s *Store) SaveConfig(ctx context.Context, projectID string, config domain.
 	return affected(s.db.ExecContext(ctx, "UPDATE projects SET config = ? WHERE id IS ?", string(text), projectID))
 }
 
+// Rename changes what the project is called; its slug and ID stay.
+func (s *Store) Rename(ctx context.Context, projectID, name string) error {
+	name, err := projectName(name)
+	if err != nil {
+		return err
+	}
+	return affected(s.db.ExecContext(ctx, "UPDATE projects SET name = ? WHERE id IS ?", name, projectID))
+}
+
+// Logo reads a project's logo.
+func (s *Store) Logo(ctx context.Context, projectID string) (string, error) {
+	var svg string
+	err := s.db.QueryRowContext(ctx, "SELECT svg FROM logos WHERE project_id IS ?", projectID).Scan(&svg)
+	return svg, missing(err)
+}
+
+// SaveLogo replaces a project's logo.
+func (s *Store) SaveLogo(ctx context.Context, projectID string, logo domain.Logo) error {
+	const versionBytes = 8
+	version := hex.EncodeToString(digest(logo.String())[:versionBytes])
+	return affected(s.db.ExecContext(ctx, `
+		INSERT INTO logos VALUES (?, ?, ?)
+		ON CONFLICT (project_id) DO UPDATE SET svg = excluded.svg, version = excluded.version`,
+		projectID, logo.String(), version))
+}
+
+// RemoveLogo takes a project's logo away.
+func (s *Store) RemoveLogo(ctx context.Context, projectID string) error {
+	return affected(s.db.ExecContext(ctx, "DELETE FROM logos WHERE project_id IS ?", projectID))
+}
+
 // Membership is a project and what a user may do in it.
 type Membership struct {
 	Project Project
@@ -141,20 +192,14 @@ type Membership struct {
 
 // Memberships lists a user's projects.
 func (s *Store) Memberships(ctx context.Context, userID string) ([]Membership, error) {
-	return list(ctx, s.db, `
-		SELECT p.id, p.slug, p.name, p.config, p.email_key, m.role
-		FROM members AS m JOIN projects AS p ON p.id IS m.project_id
-		WHERE m.user_id IS ? ORDER BY p.created`, []any{userID},
+	return list(ctx, s.db, "SELECT "+projectColumns+", m.role FROM "+projectTables+
+		" JOIN members AS m ON m.project_id IS p.id WHERE m.user_id IS ? ORDER BY p.created", []any{userID},
 		func(rows *sql.Rows, each *Membership) error {
-			var config, role string
-			err := rows.Scan(&each.Project.ID, &each.Project.Slug, &each.Project.Name, &config,
-				&each.Project.emailKey, &role)
-			if err != nil {
+			var role string
+			if err := scanProject(rows, &each.Project, &role); err != nil {
 				return err
 			}
-			if err := json.Unmarshal([]byte(config), &each.Project.Config); err != nil {
-				return err
-			}
+			var err error
 			each.Role, err = domain.NewRoleFromValue(role)
 			return err
 		})

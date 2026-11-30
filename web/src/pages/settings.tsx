@@ -9,16 +9,19 @@ import {
   put,
   remove,
   type Role,
+  sentence,
   type Team,
 } from "../api.ts"
 import { date, when } from "../format.ts"
-import { Act, Copyable, Notice, Report } from "../ui.tsx"
+import { Act, Copyable, Notice, ProjectMark, Report } from "../ui.tsx"
 
 const ROLES: Role[] = ["viewer", "admin", "owner"]
 
 export function SettingsPage(props: {
   project: Project
   config: () => Config
+  /** The project's name or logo is another now. */
+  onChanged: () => void
 }) {
   const path = () => `/api/projects/${props.project.slug}`
   const changes = () => props.project.role !== "viewer"
@@ -35,6 +38,11 @@ export function SettingsPage(props: {
           </p>
         }
       >
+        <Identity
+          path={path()}
+          project={props.project}
+          onChanged={props.onChanged}
+        />
         <Clients path={path()} />
       </Show>
       <TeamSection path={path()} role={props.project.role} />
@@ -45,6 +53,91 @@ export function SettingsPage(props: {
         <NewProject />
       </Show>
     </>
+  )
+}
+
+/** What the project is called here, and its picture. */
+function Identity(props: {
+  path: string
+  project: Project
+  onChanged: () => void
+}) {
+  const [name, setName] = createSignal(props.project.name)
+  const [failed, setFailed] = createSignal("")
+  async function rename() {
+    await put(props.path, { name: name() })
+    props.onChanged()
+  }
+  async function choose(input: HTMLInputElement) {
+    const file = input.files?.[0]
+    // The same file can be chosen again once it is better.
+    input.value = ""
+    if (!file) return
+    setFailed("")
+    try {
+      await put(`${props.path}/logo`, { svg: await file.text() })
+      props.onChanged()
+    } catch (error) {
+      setFailed(sentence(error))
+    }
+  }
+  async function removeLogo() {
+    await remove(`${props.path}/logo`)
+    props.onChanged()
+  }
+  return (
+    <section>
+      <h2>Project</h2>
+      <div class="identity">
+        <div class="identity-logo">
+          <ProjectMark logo={props.project.logo} />
+        </div>
+        <div>
+          <div class="row">
+            <label class="button">
+              {props.project.logo ? "Replace the logo" : "Choose a logo"}
+              <input
+                type="file"
+                class="visually-hidden"
+                accept="image/svg+xml,.svg"
+                aria-describedby="logo-hint"
+                onChange={event => choose(event.currentTarget)}
+              />
+            </label>
+            <Show when={props.project.logo}>
+              <Act run={removeLogo} kind="danger">
+                Remove
+              </Act>
+            </Show>
+          </div>
+          <p class="hint" id="logo-hint">
+            An SVG, square, up to 48 KB.
+          </p>
+          <Show when={failed()}>
+            <span class="failed" role="alert">
+              {failed()}
+            </span>
+          </Show>
+        </div>
+      </div>
+      <div class="row end">
+        <label class="field">
+          Name
+          <input
+            type="text"
+            maxlength="60"
+            value={name()}
+            onInput={event => setName(event.currentTarget.value)}
+          />
+        </label>
+        <Act
+          run={rename}
+          disabled={!name().trim() || name().trim() === props.project.name}
+        >
+          Save
+        </Act>
+      </div>
+    </section>
   )
 }
 

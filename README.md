@@ -4,7 +4,8 @@ Product analytics in one binary: who came, from where, who signed up, who paid, 
 
 It follows one person through a website, an app and a backend, so a funnel can start with a first
 visit and end with a payment, and a campaign is measured in money. Events are kept in
-[DuckDB](https://duckdb.org), one file per project. The same binary takes events, serves the
+[DuckDB](https://duckdb.org), one file per project; projects, people's access and settings in SQLite.
+The same binary takes events, serves the
 dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
 
 - **Funnels** across clients, with how long each step takes
@@ -14,7 +15,7 @@ dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
   operating system
 - **Online now**: who has the website or the app in front of them, and on which system
 - **Retention** by week
-- **Several projects**, each with its own database, clients and team
+- **Several projects**, each with its own name, logo (SVG), database, clients and team
 - **An owner key** your password manager fills; **invite links and passkeys** for a team, and not a
   passkey prompt in sight until someone has one
 - **MCP** with OAuth: ready-made reports, and read-only SQL on a copy of the events

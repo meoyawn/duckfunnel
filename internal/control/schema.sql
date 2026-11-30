@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS projects (
   created INTEGER NOT NULL
 ) STRICT;
 
+-- A project's logo: an SVG image, and what tells it from the one before.
+CREATE TABLE IF NOT EXISTS logos (
+  project_id TEXT PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,
+  svg TEXT NOT NULL,
+  version TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS members (
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,

@@ -17,6 +17,10 @@ func nowUTC() time.Time { return time.Now().UTC() }
 
 func (s *Server) routeProjects(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/projects", s.handle(s.newProject))
+	mux.HandleFunc("PUT /api/projects/{project}", s.handle(s.renameProject))
+	mux.HandleFunc("GET /api/projects/{project}/logo", s.readLogo)
+	mux.HandleFunc("PUT /api/projects/{project}/logo", s.handle(s.saveLogo))
+	mux.HandleFunc("DELETE /api/projects/{project}/logo", s.handle(s.removeLogo))
 	mux.HandleFunc("GET /api/projects/{project}/config", s.handle(s.readConfig))
 	mux.HandleFunc("PUT /api/projects/{project}/config", s.handle(s.saveConfig))
 	mux.HandleFunc("GET /api/projects/{project}/people/{person}", s.handle(s.readPerson))
@@ -51,7 +55,7 @@ func (s *Server) newProject(_ http.ResponseWriter, r *http.Request) (any, error)
 	if _, err := s.warehouse(r.Context(), project.ID); err != nil {
 		return nil, err
 	}
-	return projectAnswer{project.ID, project.Slug, project.Name, domain.RoleOwner().String()}, nil
+	return newProjectAnswer(*project, domain.RoleOwner()), nil
 }
 
 // ownsSomething keeps guests from filling the server with projects.
@@ -66,6 +70,76 @@ func (s *Server) ownsSomething(ctx context.Context, userID string) error {
 		}
 	}
 	return refuse(http.StatusForbidden, "only someone who owns a project may add another")
+}
+
+type renameRequest struct {
+	Name string `json:"name"`
+}
+
+func (s *Server) renameProject(_ http.ResponseWriter, r *http.Request) (any, error) {
+	_, membership, err := s.member(r, domain.RoleAdmin())
+	if err != nil {
+		return nil, err
+	}
+	body, err := decode[renameRequest](r)
+	if err != nil {
+		return nil, err
+	}
+	err = s.control.Rename(r.Context(), membership.Project.ID, body.Name)
+	if err != nil && !errors.Is(err, control.ErrNotFound) {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
+	return done{}, err
+}
+
+// readLogo answers with the image itself, which nothing but an <img> has a use for.
+func (s *Server) readLogo(w http.ResponseWriter, r *http.Request) {
+	_, membership, err := s.member(r, domain.RoleViewer())
+	if err != nil {
+		s.answerError(w, r, err)
+		return
+	}
+	svg, err := s.control.Logo(r.Context(), membership.Project.ID)
+	if err != nil {
+		s.answerError(w, r, err)
+		return
+	}
+	header := w.Header()
+	header.Set("Content-Type", "image/svg+xml")
+	// Opened as a page of its own, it still runs nothing and loads nothing.
+	header.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+	header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	header.Set("Cache-Control", "private, no-cache")
+	header.Set("ETag", `"`+membership.Project.Logo+`"`)
+	http.ServeContent(w, r, "", time.Time{}, strings.NewReader(svg))
+}
+
+type logoRequest struct {
+	SVG string `json:"svg"`
+}
+
+func (s *Server) saveLogo(_ http.ResponseWriter, r *http.Request) (any, error) {
+	_, membership, err := s.member(r, domain.RoleAdmin())
+	if err != nil {
+		return nil, err
+	}
+	body, err := decode[logoRequest](r)
+	if err != nil {
+		return nil, err
+	}
+	logo, err := domain.NewLogoFromValue(body.SVG)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
+	return done{}, s.control.SaveLogo(r.Context(), membership.Project.ID, logo)
+}
+
+func (s *Server) removeLogo(_ http.ResponseWriter, r *http.Request) (any, error) {
+	_, membership, err := s.member(r, domain.RoleAdmin())
+	if err != nil {
+		return nil, err
+	}
+	return done{}, s.control.RemoveLogo(r.Context(), membership.Project.ID)
 }
 
 func (s *Server) readConfig(_ http.ResponseWriter, r *http.Request) (any, error) {

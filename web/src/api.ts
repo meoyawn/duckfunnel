@@ -1,6 +1,13 @@
 export type Role = "owner" | "admin" | "viewer"
 
-export type Project = { id: string; slug: string; name: string; role: Role }
+export type Project = {
+  id: string
+  slug: string
+  name: string
+  /** Where its logo is. */
+  logo: string | null
+  role: Role
+}
 
 export type Session = {
   user: { id: string; name: string } | null

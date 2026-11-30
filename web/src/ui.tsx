@@ -145,6 +145,13 @@ export function Change(props: { now: number; before: number }) {
   )
 }
 
+/** A project's own logo, or duckfunnel's mark until it has one. */
+export const ProjectMark = (props: { logo: string | null }) => (
+  <Show when={props.logo} fallback={<Mark />}>
+    {logo => <img class="mark" src={logo()} alt="" />}
+  </Show>
+)
+
 export const Mark = () => (
   <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
     <rect x="3" y="5" width="26" height="8" rx="4" fill="var(--accent)" />

@@ -100,7 +100,17 @@ type projectAnswer struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
 	Name string `json:"name"`
-	Role string `json:"role"`
+	// Logo is where its logo is, null when it has none.
+	Logo *string `json:"logo"`
+	Role string  `json:"role"`
+}
+
+func newProjectAnswer(project control.Project, role domain.Role) projectAnswer {
+	answer := projectAnswer{ID: project.ID, Slug: project.Slug, Name: project.Name, Role: role.String()}
+	if project.Logo != "" {
+		answer.Logo = new("/api/projects/" + project.Slug + "/logo?v=" + project.Logo)
+	}
+	return answer
 }
 
 type userAnswer struct {
@@ -130,8 +140,7 @@ func (s *Server) session(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	answer := sessionAnswer{User: &userAnswer{user.ID, user.Name}, Projects: []projectAnswer{}}
 	for _, each := range memberships {
-		answer.Projects = append(answer.Projects,
-			projectAnswer{each.Project.ID, each.Project.Slug, each.Project.Name, each.Role.String()})
+		answer.Projects = append(answer.Projects, newProjectAnswer(each.Project, each.Role))
 	}
 	return answer, nil
 }

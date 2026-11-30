@@ -116,6 +116,66 @@ func TestLostPasskey(t *testing.T) {
 	expect(t, "the last owner leaving", got.status, http.StatusConflict)
 }
 
+// A project has a name and a logo of its own, which is an image and nothing more.
+func TestProjectNameAndLogo(t *testing.T) {
+	t.Parallel()
+	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">` +
+		`<rect width="8" height="8"/></svg>`
+	s := newServer(t)
+	owner := s.owner("shop")
+	put := func(who *browser, path string, body any) int {
+		return who.do(who.jar, http.MethodPut, "/api/projects/shop"+path, nil, body).status
+	}
+	type project struct {
+		Name string
+		Logo *string
+	}
+	mine := func() project { return read[struct{ Projects []project }](owner, "/api/session").Projects[0] }
+
+	expect(t, "rename", put(owner, "", object{"name": " Corner shop "}), http.StatusOK)
+	expect(t, "an empty name", put(owner, "", object{"name": " "}), http.StatusBadRequest)
+	expect(t, "a name of two lines", put(owner, "", object{"name": "Corner\nshop"}), http.StatusBadRequest)
+	expectJSON(t, "before a logo", mine(), `{"Name":"Corner shop","Logo":null}`)
+	expect(t, "no logo", owner.get("/api/projects/shop/logo").status, http.StatusNotFound)
+
+	expect(t, "a logo", put(owner, "/logo", object{"svg": svg}), http.StatusOK)
+	first := *mine().Logo
+	got := owner.get(first)
+	expect(t, "the logo", string(got.body), svg)
+	expect(t, "its type", got.header.Get("Content-Type"), "image/svg+xml")
+	expect(t, "what it may do", strings.Contains(got.header.Get("Content-Security-Policy"), "sandbox"), true)
+	expect(t, "a stranger's", s.browser().get(first).status, http.StatusUnauthorized)
+
+	inSVG := func(inside string) string { return strings.Replace(svg, "<rect", inside+"<rect", 1) }
+	for what, refused := range map[string]string{
+		"a PNG":               "\x89PNG",
+		"nothing":             "",
+		"a page":              `<html xmlns="http://www.w3.org/1999/xhtml"/>`,
+		"half an SVG":         strings.TrimSuffix(svg, "</svg>"),
+		"a script":            inSVG(`<script>alert(1)</script>`),
+		"a page inside":       inSVG(`<foreignObject/>`),
+		"something that runs": inSVG(`<g onload="alert(1)"/>`),
+		"a link out":          inSVG(`<image href="https://evil.test/pixel"/>`),
+		"entities":            strings.Replace(svg, "<svg", `<!DOCTYPE svg [<!ENTITY a "b">]><svg`, 1),
+		"too much":            inSVG("<!--" + strings.Repeat("a", 50_000) + "-->"),
+	} {
+		expect(t, what, put(owner, "/logo", object{"svg": refused}), http.StatusBadRequest)
+	}
+	expect(t, "the logo after them all", *mine().Logo, first)
+
+	friend := s.browser()
+	friend.join(owner.invite("shop", "viewer"), "Fred")
+	expect(t, "a viewer sees it", friend.get(first).status, http.StatusOK)
+	expect(t, "a viewer's name", put(friend, "", object{"name": "Fred's"}), http.StatusForbidden)
+	expect(t, "a viewer's logo", put(friend, "/logo", object{"svg": svg}), http.StatusForbidden)
+
+	expect(t, "another", put(owner, "/logo", object{"svg": inSVG("<g/>")}), http.StatusOK)
+	expect(t, "another's address", *mine().Logo != first, true)
+	got = owner.do(owner.jar, http.MethodDelete, "/api/projects/shop/logo", nil, nil)
+	expect(t, "take it away", got.status, http.StatusOK)
+	expectJSON(t, "after it", mine(), `{"Name":"Corner shop","Logo":null}`)
+}
+
 // Another site cannot use someone's session.
 func TestOtherSitesAreRefused(t *testing.T) {
 	t.Parallel()
