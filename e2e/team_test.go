@@ -183,10 +183,10 @@ func TestClientChangesCountAtOnce(t *testing.T) {
 	s.owner.do(s.owner.jar, http.MethodDelete, path, nil, nil)
 	try("a revoked client", rotated, http.StatusUnauthorized)
 
-	try("an app's event", s.app, http.StatusOK)
-	allowed := s.owner.do(s.owner.jar, http.MethodPut, "/api/projects/shop/clients/"+s.app.ID, nil, object{
+	try("an app's event", s.phones, http.StatusOK)
+	allowed := s.owner.do(s.owner.jar, http.MethodPut, "/api/projects/shop/clients/"+s.phones.ID, nil, object{
 		"events": []string{"app_opened"},
 	})
 	expect(t, "a shorter list", allowed.status, http.StatusOK)
-	try("an event that is no longer on it", s.app, http.StatusBadRequest)
+	try("an event that is no longer on it", s.phones, http.StatusBadRequest)
 }

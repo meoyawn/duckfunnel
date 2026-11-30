@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const config = `{
@@ -37,12 +38,13 @@ type attribution struct {
 	}
 }
 
-// shop is a project with the three clients a product has, and its owner.
+// shop is a project with the clients a product has, and its owner. Its app's events are dated, so the app is a server
+// client here: what a public one sends must be recent, so only "phones" is one.
 type shop struct {
 	*server
 
-	owner             *browser
-	web, app, backend credentials
+	owner                     *browser
+	web, app, phones, backend credentials
 }
 
 func newShop(t *testing.T) *shop {
@@ -51,7 +53,8 @@ func newShop(t *testing.T) *shop {
 	made := &shop{server: s, owner: s.owner("shop")}
 	s.adminWith(config, "config", "--project", "shop")
 	made.web = s.client("shop", "web", "server")
-	made.app = s.client("shop", "app", "public", "app_opened", "played")
+	made.app = s.client("shop", "app", "server")
+	made.phones = s.client("shop", "phones", "public", "app_opened", "played")
 	made.backend = s.client("shop", "backend", "server")
 	return made
 }
@@ -190,6 +193,7 @@ func TestChannels(t *testing.T) {
 	s := newShop(t)
 	for i, each := range []struct{ page, referrer, channel string }{
 		{"https://shop.test/", "", "direct"},
+		{"https://shop.test/", "https://www.google.com/", "search"},
 		{"https://shop.test/", "https://www.google.co.uk/", "search"},
 		{"https://shop.test/?gclid=1", "https://www.google.com/", "paid search"},
 		{"https://shop.test/?utm_source=facebook&utm_medium=cpc", "", "paid social"},
@@ -212,7 +216,7 @@ func TestChannels(t *testing.T) {
 		got[row.Origin] = row.People[0]
 	}
 	expectJSON(t, "channels", got, `{"ai":2,"campaign":1,"direct":1,"email":1,"paid search":1,"paid social":1,`+
-		`"referral":1,"search":1,"video":1}`)
+		`"referral":1,"search":2,"video":1}`)
 }
 
 // A person on two devices is one active person, in every window.
@@ -251,13 +255,32 @@ func TestActivePeopleCountOnce(t *testing.T) {
 
 	surfaces := read[report](s.owner, "/api/projects/shop/active?from=2026-11-10&to=2026-11-10").Surfaces
 	expectJSON(t, "surfaces overlap", surfaces, `[{"Source":"app","DAU":2},{"Source":"web","DAU":1}]`)
+}
 
+// Someone belongs to the week they were first active in, whatever they did before that.
+func TestRetention(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	const day = 24 * time.Hour
+	now := time.Now().UTC().Truncate(day)
+	monday := now.Add(-time.Duration((int(now.Weekday())+6)%7) * day).Add(-21 * day)
+	at := func(days int) string { return monday.AddDate(0, 0, days).Add(10 * time.Hour).Format(time.RFC3339) }
+	s.events(s.app,
+		object{"name": "app_opened", "install": "i1", "time": at(-7)},
+		object{"name": "played", "install": "i1", "time": at(1)},
+		object{"name": "played", "install": "i1", "time": at(2)},
+		object{"name": "played", "install": "i1", "time": at(15)},
+		object{"name": "played", "install": "i2", "time": at(6)},
+		object{"name": "played", "install": "i3", "time": at(8)},
+	)
 	type cohort struct {
 		Week   string
 		People int
+		Weeks  []int
 	}
-	cohorts := read[[]cohort](s.owner, "/api/projects/shop/retention?weeks=52")
-	expectJSON(t, "cohorts", cohorts, `[{"Week":"2026-11-09","People":2}]`)
+	cohorts := read[[]cohort](s.owner, "/api/projects/shop/retention?weeks=12")
+	expect(t, "cohorts", fmt.Sprint(cohorts), fmt.Sprintf("[{%s 2 [2 0 1 0]} {%s 1 [1 0 0]}]",
+		monday.Format(time.DateOnly), monday.Add(7*day).Format(time.DateOnly)))
 }
 
 // What an installed app can send is what anyone can send.
@@ -273,16 +296,16 @@ func TestPublicClientIsNotTrusted(t *testing.T) {
 		"nobody":                       {"id": "1", "name": "played"},
 		"a list":                       {"id": "1", "name": "played", "install": "i1", "properties": object{"a": []int{1}}},
 	} {
-		got := s.send(s.app, "/v1/events", object{"events": []object{event}})
+		got := s.send(s.phones, "/v1/events", object{"events": []object{event}})
 		expect(t, what, got.status, http.StatusBadRequest)
 	}
-	got := s.send(s.app, "/v1/forget", object{"account": "a1"})
+	got := s.send(s.phones, "/v1/forget", object{"account": "a1"})
 	expect(t, "forgetting an account", got.status, http.StatusBadRequest)
-	got = s.send(credentials{s.app.ID, s.web.Secret}, "/v1/events", object{"events": []object{}})
+	got = s.send(credentials{s.phones.ID, s.web.Secret}, "/v1/events", object{"events": []object{}})
 	expect(t, "another client's secret", got.status, http.StatusUnauthorized)
 
-	late := object{"id": "late", "name": "played", "install": "i1", "time": "2031-01-01T00:00:00Z"}
-	got = s.send(s.app, "/v1/events", object{"events": []object{late}})
+	late := object{"id": "late", "name": "played", "install": "i1", "time": "2999-01-01T00:00:00Z"}
+	got = s.send(s.phones, "/v1/events", object{"events": []object{late}})
 	expect(t, "a phone with a wrong clock", string(got.body), `{"accepted":0,"dropped":1,"duplicate":0}`+"\n")
 	crawler := visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/", "")
 	crawler["id"], crawler["user_agent"] = "crawler", "Mozilla/5.0 (compatible; Googlebot/2.1)"
@@ -291,7 +314,7 @@ func TestPublicClientIsNotTrusted(t *testing.T) {
 
 	var last answer
 	for range 100 {
-		last = s.send(s.app, "/v1/events", object{"events": []object{}})
+		last = s.send(s.phones, "/v1/events", object{"events": []object{}})
 	}
 	expect(t, "a flood", last.status, http.StatusTooManyRequests)
 }
@@ -300,7 +323,7 @@ func TestForget(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
 	s.events(s.web, visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/", ""))
-	s.events(s.app, object{"name": "app_opened", "install": "i1", "time": "2026-11-02T10:00:00Z"})
+	s.events(s.phones, object{"name": "app_opened", "install": "i1"})
 	s.events(s.backend,
 		object{
 			"name": "signed_up", "visitor": "v1", "install": "i1", "account": "a1", "email": "ann@example.com",
@@ -309,7 +332,7 @@ func TestForget(t *testing.T) {
 		object{"name": "signed_up", "account": "a2", "time": "2026-11-03T10:00:00Z"},
 	)
 
-	got := s.send(s.app, "/v1/forget", object{"install": "i1"})
+	got := s.send(s.phones, "/v1/forget", object{"install": "i1"})
 	expect(t, "an app turned off", got.status, http.StatusNoContent)
 	expectJSON(t, "its own events are gone, the visit and the sign-up are not", s.person("a1").Events,
 		`[{"Name":"signed_up"},{"Name":"page_viewed"}]`)

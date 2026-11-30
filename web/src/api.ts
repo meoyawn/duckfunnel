@@ -1,0 +1,187 @@
+export type Role = "owner" | "admin" | "viewer"
+
+export type Project = { id: string; slug: string; name: string; role: Role }
+
+export type Session = {
+  user: { id: string; name: string } | null
+  projects: Project[]
+}
+
+export type Count = { now: number; before: number }
+
+export type Money = { currency: string; amount: number }
+
+export type ActiveDay = { day: string; dau: number; wau: number; mau: number }
+
+export type Surface = { source: string; dau: number; wau: number; mau: number }
+
+export type FunnelStep = {
+  label: string
+  people: number
+  everyone: number
+  medianSeconds: number | null
+}
+
+export type FunnelReport = {
+  id: string
+  name: string
+  windowDays: number
+  steps: FunnelStep[]
+}
+
+export type Overview = {
+  from: string
+  to: string
+  visitors: Count
+  dailyVisitors: { day: string; people: number }[]
+  active: ActiveDay | null
+  activeBefore: ActiveDay | null
+  surfaces: Surface[]
+  revenue: Money[]
+  revenueBefore: Money[]
+  funnel: FunnelReport | null
+}
+
+export type Attribution = {
+  funnel: string
+  by: string
+  steps: string[]
+  rows: { origin: string; people: number[]; revenue: Money[] }[]
+}
+
+export type ActiveReport = {
+  events: string[]
+  days: ActiveDay[]
+  surfaces: Surface[]
+}
+
+export type Cohort = { week: string; people: number; weeks: number[] }
+
+export type EventCount = {
+  name: string
+  source: string
+  count: number
+  people: number
+  last: string
+}
+
+export type PersonEvent = {
+  time: string
+  person: string
+  source: string
+  name: string
+  path: string | null
+  channel: string | null
+  country: string | null
+  os: string | null
+  amount: number | null
+  currency: string | null
+}
+
+export type Person = {
+  id: string
+  hasAccount: boolean
+  hidden: boolean
+  firstSeen: string
+  channel: string | null
+  source: string | null
+  campaign: string | null
+  referrer: string | null
+  landing: string | null
+  country: string | null
+  visitors: number
+  installs: number
+  events: PersonEvent[]
+}
+
+export type Step = { label: string; events: string[]; sources?: string[] }
+
+export type Funnel = {
+  id: string
+  name: string
+  windowDays: number
+  steps: Step[]
+}
+
+export type Config = {
+  visitEvents: string[]
+  activeEvents: string[]
+  funnels: Funnel[]
+}
+
+export type Team = {
+  members: { id: string; name: string; role: Role; joined: string }[]
+  invites: { id: string; label: string; role: Role; expires: string }[]
+}
+
+export type Client = {
+  id: string
+  name: string
+  kind: "server" | "public"
+  events: string[]
+  created: string
+  used: string | null
+  revoked: boolean
+}
+
+export type Token = {
+  id: string
+  name: string
+  program: boolean
+  created: string
+  expires: string
+  used: string | null
+}
+
+export type Link = {
+  kind: "invite" | "sign-in"
+  project: string
+  role: string
+  user: string
+  signedInAs: string
+}
+
+export type AuthorizationRequest = {
+  program: string
+  host: string
+  projects: string[]
+}
+
+async function call<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch((cause: unknown) => {
+    throw new Error("The server cannot be reached. Try again in a moment.", {
+      cause,
+    })
+  })
+  const answer: unknown = await response.json().catch(() => null)
+  if (response.ok) return answer as T
+  const said = (answer as { error?: string } | null)?.error
+  throw new Error(said ?? `The server answered ${response.status}.`, {
+    cause: response.status,
+  })
+}
+
+export const get = <T>(path: string) => call<T>("GET", path)
+
+export const post = <T = unknown>(path: string, body: unknown = {}) =>
+  call<T>("POST", path, body)
+
+export const put = (path: string, body: unknown) =>
+  call<unknown>("PUT", path, body)
+
+export const remove = (path: string) => call<unknown>("DELETE", path)
+
+/** An error's text as a sentence for a person. */
+export function sentence(error: unknown) {
+  const text = error instanceof Error ? error.message : String(error)
+  const first = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(first) ? first : `${first}.`
+}

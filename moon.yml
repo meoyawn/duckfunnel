@@ -69,11 +69,13 @@ tasks:
     options:
       cache: true
   build:
+    description: Build the binary into .cache, as VERSION.
     deps: [~:codegen, ~:web]
     inputs: ['@group(api)', '@group(go)', '@group(web)']
     script: |-
       set -euo pipefail
-      go build -trimpath -ldflags="-s -w" -o .cache/duckfunnel ./cmd/duckfunnel
+      version="${VERSION:-dev}"
+      go build -trimpath -ldflags="-s -w -X main.version=${version#v}" -o .cache/duckfunnel ./cmd/duckfunnel
   check:
     deps: [~:lint, ~:web-check, ~:e2e]
     inputs: []

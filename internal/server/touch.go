@@ -126,12 +126,7 @@ func sameSite(host, site string) bool {
 }
 
 func isDetour(host string) bool {
-	for _, detour := range detours {
-		if sameSite(host, detour) {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(detours, host)
 }
 
 func clickChannel(query url.Values) string {

@@ -1,0 +1,65 @@
+name: Release
+
+# Push a `vX.Y.Z` tag to publish a binary for each Linux architecture. DuckDB is
+# C++, so each is built and tested on its own architecture.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          version: '2026.11.7'
+      - name: Test
+        run: moon run :e2e
+      - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          moon run :build
+          mkdir -p dist
+          mv .cache/duckfunnel "dist/duckfunnel-linux-${{ matrix.arch }}"
+          "dist/duckfunnel-linux-${{ matrix.arch }}" version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: duckfunnel-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        run: cd dist && sha256sum duckfunnel-* > checksums.txt
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/duckfunnel-*
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
+          --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
