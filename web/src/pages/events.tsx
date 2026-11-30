@@ -7,7 +7,7 @@ import { Empty, Report } from "../ui.tsx"
 
 export function EventsPage(props: { slug: string }) {
   const counts = createMemo(() =>
-    get<EventCount[]>(`/api/projects/${props.slug}/events?${rangeQuery()}`),
+    get<EventCount[]>(`/api/projects/${props.slug}/names?${rangeQuery()}`),
   )
   const recent = createMemo(() =>
     get<PersonEvent[]>(`/api/projects/${props.slug}/recent`),

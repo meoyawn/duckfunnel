@@ -25,7 +25,8 @@ func (s *Server) routeReports(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects/{project}/attribution", s.handle(s.readAttribution))
 	mux.HandleFunc("GET /api/projects/{project}/active", s.handle(s.readActive))
 	mux.HandleFunc("GET /api/projects/{project}/retention", s.handle(s.readRetention))
-	mux.HandleFunc("GET /api/projects/{project}/events", s.handle(s.readEvents))
+	// Not .../events: on a host named analytics, ad blockers refuse any path with /event in it.
+	mux.HandleFunc("GET /api/projects/{project}/names", s.handle(s.readEvents))
 	mux.HandleFunc("GET /api/projects/{project}/recent", s.handle(s.readRecent))
 }
 

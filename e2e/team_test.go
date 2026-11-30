@@ -131,6 +131,7 @@ func TestOtherSitesAreRefused(t *testing.T) {
 	}
 	got := owner.get("/anything/inside")
 	expect(t, "framing", got.header.Get("X-Frame-Options"), "DENY")
+	expect(t, "reading from ingest", s.do(nil, http.MethodGet, "/v1/events", nil, nil).status, http.StatusNotFound)
 	expect(t, "the dashboard answers its own routes", strings.Contains(string(got.body), "<title>"), true)
 }
 

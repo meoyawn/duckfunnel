@@ -133,6 +133,9 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(api.Document)
 	})
 	s.routeIngest(mux)
+	mux.HandleFunc("/v1/", func(w http.ResponseWriter, _ *http.Request) {
+		fail(w, http.StatusNotFound, "there is nothing here")
+	})
 	s.routeOAuth(mux)
 	s.routeMCP(mux)
 
