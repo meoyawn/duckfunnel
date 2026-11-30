@@ -28,10 +28,11 @@ duckfunnel project --data /var/lib/duckfunnel --slug shop --name Shop
 duckfunnel owner --data /var/lib/duckfunnel --project shop
 ```
 
-It listens on `127.0.0.1:8790`; put a proxy with TLS in front of it. `owner` prints a name and a key:
-sign in with them, and the rest is in the dashboard. Run again, it replaces the key, and ends the
-sessions, passkeys, tokens and unused invites the old one could have made. `--trust-proxy` reads callers' addresses, which only rate
-limits use, from `X-Forwarded-For`. Every command but `serve` works while the server runs.
+It listens on `127.0.0.1:8790`; put a proxy with TLS in front of it. `owner` prints the owner key:
+sign in with it, and the rest is in the dashboard. Run again, it replaces the key, and ends the
+sessions, passkeys, tokens and unused invites the old one could have made. `--trust-proxy` reads
+callers' addresses, which only rate limits use, from `X-Forwarded-For`. Every command but `serve`
+works while the server runs.
 
 Every night, and on `SIGUSR1`, it copies each database next to itself: `control.backup.sqlite` and
 `projects/<id>/backups/events.duckdb`. Copy those elsewhere, not the live files.

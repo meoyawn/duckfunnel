@@ -17,7 +17,6 @@ export function SignInPage(props: {
     setFailed("")
     try {
       await post("/api/sign-in/key", {
-        name: form.get("username"),
         key: form.get("password"),
       })
       // A page load after the form is how a password manager knows to save it.
@@ -37,19 +36,7 @@ export function SignInPage(props: {
       <h1>duckfunnel</h1>
       <form class="door-form" method="post" onSubmit={enter}>
         <label class="field">
-          Name
-          <input
-            type="text"
-            name="username"
-            autocomplete="username"
-            autocapitalize="none"
-            spellcheck="false"
-            maxlength="60"
-            required
-          />
-        </label>
-        <label class="field">
-          Key
+          Owner key
           <input
             type="password"
             name="password"

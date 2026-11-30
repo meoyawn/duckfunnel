@@ -13,16 +13,16 @@ import (
 //
 // A key is replaced when it may have leaked, so whatever it could have opened or made goes with it: the owner's
 // sessions, passkeys and tokens, and the project's unused invites.
-func (s *Store) NewOwnerKey(ctx context.Context, projectID, name string) (string, error) {
+func (s *Store) NewOwnerKey(ctx context.Context, projectID string) (string, error) {
 	key, now := newSecret("dfk_"), s.now().Unix()
 	err := s.transact(ctx, func(tx *sql.Tx) error {
 		var id string
 		err := tx.QueryRowContext(ctx, `
-			SELECT u.id FROM keys AS k JOIN users AS u ON u.id IS k.user_id JOIN members AS m ON m.user_id IS u.id
-			WHERE m.project_id IS ? AND m.role IS ? AND u.name IS ?`,
-			projectID, domain.RoleOwner().String(), name).Scan(&id)
+			SELECT m.user_id FROM keys AS k JOIN members AS m ON m.user_id IS k.user_id
+			WHERE m.project_id IS ? AND m.role IS ?`,
+			projectID, domain.RoleOwner().String()).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
-			id, err = newOwner(ctx, tx, projectID, name, now)
+			id, err = newOwner(ctx, tx, projectID, now)
 		}
 		if err != nil {
 			return err
@@ -51,8 +51,8 @@ func (s *Store) NewOwnerKey(ctx context.Context, projectID, name string) (string
 	return key, err
 }
 
-func newOwner(ctx context.Context, tx *sql.Tx, projectID, name string, now int64) (string, error) {
-	user := NewUser(name)
+func newOwner(ctx context.Context, tx *sql.Tx, projectID string, now int64) (string, error) {
+	user := NewUser(domain.RoleOwner().String())
 	if _, err := tx.ExecContext(ctx, "INSERT INTO users VALUES (?, ?, ?, ?)",
 		user.ID, user.Name, user.Handle, now); err != nil {
 		return "", fmt.Errorf("save owner: %w", err)
@@ -64,12 +64,10 @@ func newOwner(ctx context.Context, tx *sql.Tx, projectID, name string, now int64
 	return user.ID, nil
 }
 
-// KeyUser is the ID of the user a name and a key sign in.
-func (s *Store) KeyUser(ctx context.Context, name, key string) (string, error) {
+// KeyUser is the ID of the user a key signs in.
+func (s *Store) KeyUser(ctx context.Context, key string) (string, error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id FROM keys AS k JOIN users AS u ON u.id IS k.user_id
-		WHERE k.key IS ? AND u.name IS ? COLLATE NOCASE`, digest(key), name).Scan(&id)
+	err := s.db.QueryRowContext(ctx, "SELECT user_id FROM keys WHERE key IS ?", digest(key)).Scan(&id)
 	return id, missing(err)
 }
 

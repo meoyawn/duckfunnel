@@ -30,7 +30,7 @@ const usage = `duckfunnel is product analytics in one binary.
 
   duckfunnel serve    --data DIR --base URL [--listen ADDR] [--trust-proxy]
   duckfunnel project  --data DIR --slug SLUG --name NAME
-  duckfunnel owner    --data DIR --project SLUG [--name owner]
+  duckfunnel owner    --data DIR --project SLUG
   duckfunnel invite   --data DIR --base URL --project SLUG [--role owner] [--label TEXT]
   duckfunnel sign-in  --data DIR --base URL --project SLUG
   duckfunnel client   --data DIR --project SLUG --name NAME --kind server|public [--events a,b]
@@ -38,7 +38,7 @@ const usage = `duckfunnel is product analytics in one binary.
   duckfunnel config   --data DIR --project SLUG < config.json
   duckfunnel version
 
-"owner" makes an owner who signs in with a name and a key; run again, it replaces the key.
+"owner" makes the owner key that signs in to the dashboard; run again, it replaces the key.
 "project", "owner", "invite", "sign-in", "client", "token" and "config" work while the server runs.
 SIGUSR1 makes the running server write backups.
 `
@@ -234,16 +234,13 @@ func administer(ctx context.Context, command string, given flags, input io.Reade
 	return store.SaveConfig(ctx, project.ID, config)
 }
 
-func owner(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {
-	name := strings.TrimSpace(given.name)
-	if name == "" {
-		name = domain.RoleOwner().String()
-	}
-	key, err := store.NewOwnerKey(ctx, project.ID, name)
+func owner(ctx context.Context, store *control.Store, project *control.Project, _ flags, output io.Writer) error {
+	key, err := store.NewOwnerKey(ctx, project.ID)
 	if err != nil {
 		return err
 	}
-	return show(output, map[string]string{"name": name, "key": key})
+	_, err = fmt.Fprintln(output, key)
+	return err
 }
 
 func invite(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {

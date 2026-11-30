@@ -154,8 +154,7 @@ func (s *Server) guess(r *http.Request) error {
 }
 
 type keyRequest struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
+	Key string `json:"key"`
 }
 
 func (s *Server) signInWithKey(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -166,10 +165,10 @@ func (s *Server) signInWithKey(w http.ResponseWriter, r *http.Request) (any, err
 	if err != nil {
 		return nil, err
 	}
-	// Both are pasted or filled in, and either may bring a space or a line break along.
-	id, err := s.control.KeyUser(r.Context(), strings.TrimSpace(body.Name), strings.TrimSpace(body.Key))
+	// A pasted key may bring a space or a line break along.
+	id, err := s.control.KeyUser(r.Context(), strings.TrimSpace(body.Key))
 	if errors.Is(err, control.ErrNotFound) {
-		return nil, refuse(http.StatusUnauthorized, "this name and key are not known here")
+		return nil, refuse(http.StatusUnauthorized, "this key is not known here")
 	}
 	if err != nil {
 		return nil, err

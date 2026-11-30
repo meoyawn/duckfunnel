@@ -198,8 +198,7 @@ func TestOwnerKey(t *testing.T) {
 	s := newServer(t)
 	s.project("shop")
 	invite := s.admin("invite", "--base", base, "--project", "shop")
-	type ownerKey struct{ Name, Key string }
-	made := parse[ownerKey](t, []byte(s.admin("owner", "--project", "shop", "--name", "Olive")))
+	key := s.admin("owner", "--project", "shop")
 
 	stranger := s.browser()
 	type door struct{ Passkeys bool }
@@ -208,24 +207,18 @@ func TestOwnerKey(t *testing.T) {
 	expect(t, "starting with a passkey", got.status, http.StatusNotFound)
 	got = stranger.get(linkPath(t, invite))
 	expect(t, "an invite from before the key", got.status, http.StatusNotFound)
-	for _, wrong := range []object{
-		{"name": "Olive", "key": ""},
-		{"name": "Olive", "key": made.Key + "x"},
-		{"name": "Fred", "key": made.Key},
-		{"name": "", "key": made.Key},
-		{"name": "Olive", "key": "Olive"},
-	} {
-		got = stranger.post("/api/sign-in/key", wrong)
-		expect(t, "a wrong name or key", got.status, http.StatusUnauthorized)
+	for _, wrong := range []string{"", key + "x", strings.ToUpper(key), "owner"} {
+		got = stranger.post("/api/sign-in/key", object{"key": wrong})
+		expect(t, "a wrong key", got.status, http.StatusUnauthorized)
 	}
 	expect(t, "reports for a stranger", stranger.get("/api/projects/shop/overview").status, http.StatusUnauthorized)
 	expect(t, "being in a search engine", stranger.get("/").header.Get("X-Robots-Tag"), "noindex, nofollow")
 
 	owner := s.browser()
-	got = owner.post("/api/sign-in/key", object{"name": "olive ", "key": made.Key + "\n"})
+	got = owner.post("/api/sign-in/key", object{"key": key + "\n"})
 	expect(t, "sign in", got.status, http.StatusOK)
 	expectJSON(t, "who they are", read[session](owner, "/api/session"),
-		`{"User":{"Name":"Olive"},"Projects":[{"Slug":"shop","Role":"owner"}]}`)
+		`{"User":{"Name":"owner"},"Projects":[{"Slug":"shop","Role":"owner"}]}`)
 	got = owner.post("/api/tokens", object{"name": "agent"})
 	expect(t, "make a token", got.status, http.StatusOK)
 	token := http.Header{"Authorization": {"Bearer " + parse[struct{ Token string }](t, got.body).Token}}
@@ -240,23 +233,23 @@ func TestOwnerKey(t *testing.T) {
 	got = owner.post("/api/passkeys", object{})
 	expect(t, "add a passkey", got.status, http.StatusOK)
 	expect(t, "make it on a phone", phone.join(parse[struct{ URL string }](t, got.body).URL, "").status, http.StatusOK)
-	expect(t, "who the phone is", read[session](phone, "/api/session").User.Name, "Olive")
+	expect(t, "who the phone is", read[session](phone, "/api/session").User.Name, "owner")
 	expect(t, "the phone's passkey", phone.signIn().status, http.StatusOK)
 
-	again := parse[ownerKey](t, []byte(s.admin("owner", "--project", "shop", "--name", "Olive")))
+	again := s.admin("owner", "--project", "shop")
 	expect(t, "reports with the old key's session", owner.get("/api/projects/shop/overview").status,
 		http.StatusUnauthorized)
 	expect(t, "the old key's agent", s.do(nil, http.MethodPost, "/mcp", token, ping).status, http.StatusUnauthorized)
 	expect(t, "the old key's invite", stranger.get(linkPath(t, left)).status, http.StatusNotFound)
 	expect(t, "the old key's phone", phone.get("/api/projects/shop/overview").status, http.StatusUnauthorized)
 	expect(t, "the old key's passkey", read[door](stranger, "/api/session").Passkeys, false)
-	got = owner.post("/api/sign-in/key", object{"name": "Olive", "key": made.Key})
+	got = owner.post("/api/sign-in/key", object{"key": key})
 	expect(t, "the old key", got.status, http.StatusUnauthorized)
-	got = owner.post("/api/sign-in/key", object{"name": "Olive", "key": again.Key})
+	got = owner.post("/api/sign-in/key", object{"key": again})
 	expect(t, "the new key", got.status, http.StatusOK)
 	type member struct{ Name, Role string }
 	expectJSON(t, "the team", read[struct{ Members []member }](owner, "/api/projects/shop/team").Members,
-		`[{"Name":"Olive","Role":"owner"}]`)
+		`[{"Name":"owner","Role":"owner"}]`)
 
 	friend := s.browser()
 	expect(t, "a friend joins", friend.join(owner.invite("shop", "viewer"), "Fred").status, http.StatusOK)
