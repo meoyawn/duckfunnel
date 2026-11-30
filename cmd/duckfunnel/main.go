@@ -30,6 +30,7 @@ const usage = `duckfunnel is product analytics in one binary.
 
   duckfunnel serve    --data DIR --base URL [--listen ADDR] [--trust-proxy]
   duckfunnel project  --data DIR --slug SLUG --name NAME
+  duckfunnel owner    --data DIR --project SLUG [--name owner]
   duckfunnel invite   --data DIR --base URL --project SLUG [--role owner] [--label TEXT]
   duckfunnel sign-in  --data DIR --base URL --project SLUG
   duckfunnel client   --data DIR --project SLUG --name NAME --kind server|public [--events a,b]
@@ -37,7 +38,8 @@ const usage = `duckfunnel is product analytics in one binary.
   duckfunnel config   --data DIR --project SLUG < config.json
   duckfunnel version
 
-"project", "invite", "sign-in", "client", "token" and "config" work while the server runs.
+"owner" makes an owner who signs in with a name and a key; run again, it replaces the key.
+"project", "owner", "invite", "sign-in", "client", "token" and "config" work while the server runs.
 SIGUSR1 makes the running server write backups.
 `
 
@@ -217,24 +219,31 @@ func administer(ctx context.Context, command string, given flags, input io.Reade
 	if err != nil {
 		return fmt.Errorf("project %q: %w", given.project, err)
 	}
-	switch command {
-	case "invite":
-		return invite(ctx, store, project, given, output)
-	case "sign-in":
-		return signIn(ctx, store, project, given, output)
-	case "client":
-		return client(ctx, store, project, given, output)
-	case "token":
-		return token(ctx, store, project, given, output)
-	case "config":
-		var config domain.Config
-		if err := json.NewDecoder(io.LimitReader(input, stdinLimit)).Decode(&config); err != nil {
-			return fmt.Errorf("read config: %w", err)
-		}
-		return store.SaveConfig(ctx, project.ID, config)
-	default:
+	if known, ok := map[string]func(
+		context.Context, *control.Store, *control.Project, flags, io.Writer,
+	) error{"owner": owner, "invite": invite, "sign-in": signIn, "client": client, "token": token}[command]; ok {
+		return known(ctx, store, project, given, output)
+	}
+	if command != "config" {
 		return errUsage
 	}
+	var config domain.Config
+	if err := json.NewDecoder(io.LimitReader(input, stdinLimit)).Decode(&config); err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	return store.SaveConfig(ctx, project.ID, config)
+}
+
+func owner(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {
+	name := strings.TrimSpace(given.name)
+	if name == "" {
+		name = domain.RoleOwner().String()
+	}
+	key, err := store.NewOwnerKey(ctx, project.ID, name)
+	if err != nil {
+		return err
+	}
+	return show(output, map[string]string{"name": name, "key": key})
 }
 
 func invite(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {

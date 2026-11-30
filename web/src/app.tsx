@@ -43,7 +43,12 @@ export function App() {
             fallback={
               <Show
                 when={session().user}
-                fallback={<SignInPage onSignedIn={state.reload} />}
+                fallback={
+                  <SignInPage
+                    passkeys={session().passkeys}
+                    onSignedIn={state.reload}
+                  />
+                }
               >
                 {user => (
                   <Shell
@@ -62,7 +67,12 @@ export function App() {
             <Match when={url().pathname === "/oauth/authorize"}>
               <Show
                 when={session().user}
-                fallback={<SignInPage onSignedIn={state.reload} />}
+                fallback={
+                  <SignInPage
+                    passkeys={session().passkeys}
+                    onSignedIn={state.reload}
+                  />
+                }
               >
                 <AuthorizePage />
               </Show>

@@ -12,7 +12,8 @@ dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
 - **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface
 - **Retention** by week
 - **Several projects**, each with its own database, clients and team
-- **Passkeys and invite links**; there are no passwords
+- **An owner key** your password manager fills; **invite links and passkeys** for a team, and not a
+  passkey prompt in sight until someone has one
 - **MCP** with OAuth: ready-made reports, and read-only SQL on a copy of the events
 
 ## Run
@@ -24,11 +25,12 @@ arm64; glibc 2.39 or newer), or build it: [mise](https://mise.jdx.dev) pins ever
 ```sh
 duckfunnel serve --data /var/lib/duckfunnel --base https://analytics.example.com --trust-proxy
 duckfunnel project --data /var/lib/duckfunnel --slug shop --name Shop
-duckfunnel invite --data /var/lib/duckfunnel --base https://analytics.example.com --project shop --role owner
+duckfunnel owner --data /var/lib/duckfunnel --project shop
 ```
 
-It listens on `127.0.0.1:8790`; put a proxy with TLS in front of it. Open the invite link, make a
-passkey, and the rest is in the dashboard. `--trust-proxy` reads callers' addresses, which only rate
+It listens on `127.0.0.1:8790`; put a proxy with TLS in front of it. `owner` prints a name and a key:
+sign in with them, and the rest is in the dashboard. Run again, it replaces the key, and ends the
+sessions, passkeys, tokens and unused invites the old one could have made. `--trust-proxy` reads callers' addresses, which only rate
 limits use, from `X-Forwarded-For`. Every command but `serve` works while the server runs.
 
 Every night, and on `SIGUSR1`, it copies each database next to itself: `control.backup.sqlite` and

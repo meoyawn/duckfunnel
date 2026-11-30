@@ -5,6 +5,7 @@ export type Project = { id: string; slug: string; name: string; role: Role }
 export type Session = {
   user: { id: string; name: string } | null
   projects: Project[]
+  passkeys: boolean
 }
 
 export type Count = { now: number; before: number }

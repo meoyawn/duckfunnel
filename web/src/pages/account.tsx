@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, refresh, Show } from "solid-js"
 import { get, post, remove, type Token } from "../api.ts"
 import { when } from "../format.ts"
+import { go } from "../router.ts"
 import { Act, Copyable, Notice, Report } from "../ui.tsx"
 
 export function AccountPage(props: { user: string }) {
@@ -15,6 +16,10 @@ export function AccountPage(props: { user: string }) {
     setName("")
     refresh(tokens)
   }
+  async function addPasskey() {
+    const { url } = await post<{ url: string }>("/api/passkeys")
+    go(new URL(url).pathname)
+  }
   async function revoke(id: string) {
     await remove(`/api/tokens/${id}`)
     refresh(tokens)
@@ -24,6 +29,14 @@ export function AccountPage(props: { user: string }) {
       <header class="page-head">
         <h1>{props.user}</h1>
       </header>
+      <section>
+        <h2>Passkey</h2>
+        <p>
+          Sign in with your fingerprint, face or device lock, kept by your phone,
+          computer or password manager.
+        </p>
+        <Act run={addPasskey}>Add a passkey</Act>
+      </section>
       <section>
         <h2>Ask an AI agent</h2>
         <p>

@@ -17,9 +17,11 @@ const maxName = 60
 
 func (s *Server) routeAuth(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/session", s.handle(s.session))
+	mux.HandleFunc("POST /api/sign-in/key", s.handle(s.signInWithKey))
 	mux.HandleFunc("POST /api/sign-in/start", s.handle(s.startSignIn))
 	mux.HandleFunc("POST /api/sign-in/finish", s.handle(s.finishSignIn))
 	mux.HandleFunc("POST /api/sign-out", s.handle(s.signOut))
+	mux.HandleFunc("POST /api/passkeys", s.handle(s.newPasskeyLink))
 	mux.HandleFunc("GET /api/links/{token}", s.handle(s.readLink))
 	mux.HandleFunc("POST /api/links/{token}/start", s.handle(s.startLink))
 	mux.HandleFunc("POST /api/links/{token}/finish", s.handle(s.finishLink))
@@ -109,12 +111,15 @@ type userAnswer struct {
 type sessionAnswer struct {
 	User     *userAnswer     `json:"user"`
 	Projects []projectAnswer `json:"projects"`
+	// Passkeys says whether anyone here signs in with one.
+	Passkeys bool `json:"passkeys"`
 }
 
 func (s *Server) session(_ http.ResponseWriter, r *http.Request) (any, error) {
 	user, err := s.user(r)
 	if known := (*problem)(nil); errors.As(err, &known) {
-		return sessionAnswer{Projects: []projectAnswer{}}, nil
+		passkeys, err := s.control.HasPasskeys(r.Context())
+		return sessionAnswer{Projects: []projectAnswer{}, Passkeys: passkeys}, err
 	}
 	if err != nil {
 		return nil, err
@@ -148,9 +153,40 @@ func (s *Server) guess(r *http.Request) error {
 	return nil
 }
 
+type keyRequest struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
+func (s *Server) signInWithKey(w http.ResponseWriter, r *http.Request) (any, error) {
+	if err := s.guess(r); err != nil {
+		return nil, err
+	}
+	body, err := decode[keyRequest](r)
+	if err != nil {
+		return nil, err
+	}
+	// Both are pasted or filled in, and either may bring a space or a line break along.
+	id, err := s.control.KeyUser(r.Context(), strings.TrimSpace(body.Name), strings.TrimSpace(body.Key))
+	if errors.Is(err, control.ErrNotFound) {
+		return nil, refuse(http.StatusUnauthorized, "this name and key are not known here")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return done{}, s.signIn(r.Context(), w, id)
+}
+
 func (s *Server) startSignIn(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := s.guess(r); err != nil {
 		return nil, err
+	}
+	passkeys, err := s.control.HasPasskeys(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	if !passkeys {
+		return nil, refuse(http.StatusNotFound, "nobody signs in with a passkey here")
 	}
 	options, session, err := s.passkeys.BeginDiscoverableLogin()
 	if err != nil {
@@ -205,6 +241,19 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	s.setCookie(w, "", -1)
 	return done{}, nil
+}
+
+// newPasskeyLink lets whoever is signed in add a passkey of their own.
+func (s *Server) newPasskeyLink(_ http.ResponseWriter, r *http.Request) (any, error) {
+	user, err := s.user(r)
+	if err != nil {
+		return nil, err
+	}
+	token, err := s.control.NewSignInLink(r.Context(), user.ID, "made by "+user.Name)
+	if err != nil {
+		return nil, err
+	}
+	return linkURL{s.LinkURL(token)}, nil
 }
 
 type linkAnswer struct {

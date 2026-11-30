@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS passkeys (
   used INTEGER NOT NULL
 ) STRICT;
 
+-- What an owner made on the server signs in with, next to their name.
+CREATE TABLE IF NOT EXISTS keys (
+  user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  key BLOB NOT NULL UNIQUE,
+  created INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS sessions (
   token BLOB PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,

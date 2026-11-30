@@ -876,7 +876,8 @@ tbody th {
   height: 40px;
 }
 
-.door .report {
+.door .report,
+.door-form {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
