@@ -1,14 +1,18 @@
 package server
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/meoyawn/duckfunnel/internal/openapi"
+)
 
 const (
-	osIOS     = "ios"
-	osAndroid = "android"
-	osMacOS   = "macos"
-	osWindows = "windows"
-	osLinux   = "linux"
-	osChrome  = "chromeos"
+	osIOS     = string(openapi.SystemIos)
+	osAndroid = string(openapi.SystemAndroid)
+	osMacOS   = string(openapi.SystemMacos)
+	osWindows = string(openapi.SystemWindows)
+	osLinux   = string(openapi.SystemLinux)
+	osChrome  = string(openapi.SystemChromeos)
 
 	devicePhone   = "phone"
 	deviceTablet  = "tablet"

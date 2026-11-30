@@ -112,7 +112,7 @@ func TestPersonIsOneAcrossClients(t *testing.T) {
 	again := s.send(s.backend, "/v1/events", object{"events": []object{{
 		"id": "in_1", "name": "paid", "email": "ann@example.com", "amount": 900, "currency": "usd",
 	}}})
-	expect(t, "a repeated payment", string(again.body), `{"accepted":0,"duplicate":1,"dropped":0}`+"\n")
+	expect(t, "a repeated payment", string(again.body), `{"accepted":0,"dropped":0,"duplicate":1}`+"\n")
 }
 
 // Steps count in order and within the window.
@@ -283,11 +283,11 @@ func TestPublicClientIsNotTrusted(t *testing.T) {
 
 	late := object{"id": "late", "name": "played", "install": "i1", "time": "2031-01-01T00:00:00Z"}
 	got = s.send(s.app, "/v1/events", object{"events": []object{late}})
-	expect(t, "a phone with a wrong clock", string(got.body), `{"accepted":0,"duplicate":0,"dropped":1}`+"\n")
+	expect(t, "a phone with a wrong clock", string(got.body), `{"accepted":0,"dropped":1,"duplicate":0}`+"\n")
 	crawler := visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/", "")
 	crawler["id"], crawler["user_agent"] = "crawler", "Mozilla/5.0 (compatible; Googlebot/2.1)"
 	got = s.send(s.web, "/v1/events", object{"events": []object{crawler}})
-	expect(t, "a crawler", string(got.body), `{"accepted":0,"duplicate":0,"dropped":1}`+"\n")
+	expect(t, "a crawler", string(got.body), `{"accepted":0,"dropped":1,"duplicate":0}`+"\n")
 
 	var last answer
 	for range 100 {
@@ -310,12 +310,12 @@ func TestForget(t *testing.T) {
 	)
 
 	got := s.send(s.app, "/v1/forget", object{"install": "i1"})
-	expect(t, "an app turned off", got.status, http.StatusOK)
+	expect(t, "an app turned off", got.status, http.StatusNoContent)
 	expectJSON(t, "its own events are gone, the visit and the sign-up are not", s.person("a1").Events,
 		`[{"Name":"signed_up"},{"Name":"page_viewed"}]`)
 
 	got = s.send(s.backend, "/v1/forget", object{"account": "a1"})
-	expect(t, "a deleted account", got.status, http.StatusOK)
+	expect(t, "a deleted account", got.status, http.StatusNoContent)
 	for _, query := range []string{"a1", "ann@example.com", "v1", "i1"} {
 		got := s.owner.post("/api/projects/shop/people/find", object{"query": query})
 		expect(t, "finding "+query, got.status, http.StatusNotFound)

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/meoyawn/duckfunnel/internal/control"
 	"github.com/meoyawn/duckfunnel/internal/domain"
+	"github.com/meoyawn/duckfunnel/internal/openapi"
 	"github.com/meoyawn/duckfunnel/internal/warehouse"
 )
 
@@ -40,39 +41,6 @@ var (
 	systems      = []string{osIOS, osAndroid, osMacOS, osWindows, osLinux, osChrome}
 )
 
-// sentEvent is an event as a client writes it.
-type sentEvent struct {
-	ID      string     `json:"id"`
-	Name    string     `json:"name"`
-	Time    *time.Time `json:"time"`
-	Visitor string     `json:"visitor"`
-	Install string     `json:"install"`
-	Account string     `json:"account"`
-	Email   string     `json:"email"`
-
-	URL       string `json:"url"`
-	Referrer  string `json:"referrer"`
-	UserAgent string `json:"user_agent"`
-	Country   string `json:"country"`
-
-	OS         string         `json:"os"`
-	AppVersion string         `json:"app_version"`
-	Amount     *int64         `json:"amount"`
-	Currency   string         `json:"currency"`
-	Properties map[string]any `json:"properties"`
-}
-
-type sentEvents struct {
-	Events []sentEvent `json:"events"`
-}
-
-type ingested struct {
-	Accepted  int `json:"accepted"`
-	Duplicate int `json:"duplicate"`
-	// Dropped are a program's page views, and an app's events from a clock that is far off.
-	Dropped int `json:"dropped"`
-}
-
 func (s *Server) routeIngest(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/events", s.asClient(s.takeEvents))
 	mux.HandleFunc("POST /v1/forget", s.asClient(s.forget))
@@ -85,36 +53,33 @@ type sender struct {
 	warehouse *warehouse.Warehouse
 }
 
-type clientHandler func(r *http.Request, from sender) (any, error)
+type clientHandler func(w http.ResponseWriter, r *http.Request, from sender) error
 
 // asClient lets a request in with a client's ID and secret.
 func (s *Server) asClient(next clientHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxIngestBody)
 		from, err := s.sender(r)
-		if err != nil {
-			if known := (*problem)(nil); errors.As(err, &known) && known.status == http.StatusUnauthorized {
-				w.Header().Set("WWW-Authenticate", `Basic realm="duckfunnel"`)
-			}
-			s.answerError(w, r, err)
+		if err == nil {
+			err = next(w, r, from)
+		}
+		if err == nil {
 			return
 		}
-		answer, err := next(r, from)
-		if err != nil {
-			s.answerError(w, r, err)
-			return
+		if known, ok := errors.AsType[*problem](err); ok && known.status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", `Basic realm="duckfunnel"`)
 		}
-		respond(w, answer)
+		s.answerError(w, r, err)
 	}
 }
 
 func (s *Server) sender(r *http.Request) (sender, error) {
-	caller := s.caller(r)
+	caller, now := s.caller(r), time.Now()
 	id, secret, ok := r.BasicAuth()
 	if !ok {
 		return sender{}, refuse(http.StatusUnauthorized, "send the client's ID and secret as HTTP Basic credentials")
 	}
-	client, err := s.authenticate(r.Context(), caller, id, secret)
+	open, client, err := s.authenticate(r.Context(), caller, id, secret)
 	if err != nil {
 		return sender{}, err
 	}
@@ -122,52 +87,66 @@ func (s *Server) sender(r *http.Request) (sender, error) {
 		!s.limits.allow("client "+client.ID, publicTotalPerSecond, publicTotalBurst)) {
 		return sender{}, refuse(http.StatusTooManyRequests, "too many requests, slow down")
 	}
-	project, err := s.control.Project(r.Context(), client.ProjectID)
-	if err != nil {
-		return sender{}, err
-	}
-	open, err := s.warehouse(project.ID)
-	if err != nil {
-		return sender{}, err
-	}
-	if client.Used == nil || time.Since(*client.Used) > useRecordedEvery {
+	if open.recordUse(client.ID, now) {
 		if err := s.control.UseClient(r.Context(), client.ID); err != nil {
 			return sender{}, err
 		}
 	}
-	return sender{client, project, open}, nil
+	return sender{client, open.project, open.warehouse}, nil
 }
 
-func (s *Server) authenticate(ctx context.Context, caller, id, secret string) (*control.Client, error) {
-	client, err := s.control.Authenticate(ctx, id, secret)
-	if !errors.Is(err, control.ErrNotFound) {
-		return client, err
+// authenticate finds the client in memory: its ID says which project to look in. Only an ID or a secret that is not
+// there, so new from the command line or wrong, costs a lookup.
+func (s *Server) authenticate(ctx context.Context, caller, id, secret string) (*tenant, *control.Client, error) {
+	wrong := refuse(http.StatusUnauthorized, "no client has this ID and secret")
+	project, ok := control.ClientProject(id)
+	if !ok {
+		return nil, nil, wrong
+	}
+	if open := s.opened(project); open != nil {
+		if client, ok := open.client(id, secret); ok {
+			return open, client, nil
+		}
 	}
 	if !s.limits.allow("guess "+caller, guessPerSecond, guessBurst) {
-		return nil, refuse(http.StatusTooManyRequests, "too many wrong secrets, slow down")
+		return nil, nil, refuse(http.StatusTooManyRequests, "too many wrong secrets, slow down")
 	}
-	return nil, refuse(http.StatusUnauthorized, "no client has this ID and secret")
+	open, err := s.tenant(ctx, project)
+	if errors.Is(err, control.ErrNotFound) {
+		return nil, nil, wrong
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.load(ctx, open); err != nil {
+		return nil, nil, err
+	}
+	client, ok := open.client(id, secret)
+	if !ok {
+		return nil, nil, wrong
+	}
+	return open, client, nil
 }
 
-func (s *Server) takeEvents(r *http.Request, from sender) (any, error) {
-	body, err := decode[sentEvents](r)
+func (s *Server) takeEvents(w http.ResponseWriter, r *http.Request, from sender) error {
+	body, err := decode[openapi.NewEvents](r)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	limit := maxServerBatch
 	if from.client.Kind == domain.ClientPublic() {
 		limit = maxPublicBatch
 	}
 	if len(body.Events) == 0 || len(body.Events) > limit {
-		return nil, refuse(http.StatusBadRequest, "events: send 1 to %d, not %d", limit, len(body.Events))
+		return refuse(http.StatusBadRequest, "events: send 1 to %d, not %d", limit, len(body.Events))
 	}
 	now := time.Now().UTC()
-	var answer ingested
+	var answer openapi.Stored
 	events := make([]warehouse.Event, 0, len(body.Events))
 	for i, sent := range body.Events {
 		event, err := from.event(sent, now)
 		if err != nil {
-			return nil, refuse(http.StatusBadRequest, "events[%d]: %v", i, err)
+			return refuse(http.StatusBadRequest, "events[%d]: %v", i, err)
 		}
 		if event == nil {
 			answer.Dropped++
@@ -175,62 +154,72 @@ func (s *Server) takeEvents(r *http.Request, from sender) (any, error) {
 		}
 		events = append(events, *event)
 	}
-	if len(events) == 0 {
-		return answer, nil
+	if len(events) > 0 {
+		stored, err := from.warehouse.Store(r.Context(), events)
+		if err != nil {
+			return err
+		}
+		answer.Accepted, answer.Duplicate = int64(stored.Accepted), int64(stored.Duplicate)
 	}
-	stored, err := from.warehouse.Store(r.Context(), events)
-	if err != nil {
-		return nil, err
-	}
-	answer.Accepted, answer.Duplicate = stored.Accepted, stored.Duplicate
-	return answer, nil
+	respond(w, answer)
+	return nil
 }
 
 // event checks what was sent and makes it an event; nil means it is dropped.
-func (f sender) event(sent sentEvent, now time.Time) (*warehouse.Event, error) {
+func (f sender) event(sent openapi.NewEvent, now time.Time) (*warehouse.Event, error) {
 	if err := f.allowed(sent); err != nil {
 		return nil, err
 	}
-	if isBot(sent.UserAgent) {
+	agent := given(sent.UserAgent)
+	if isBot(agent) {
 		return nil, nil
 	}
-	at, keep, err := f.when(sent, now)
+	at, keep, err := f.when(sent.Time, now)
 	if err != nil || !keep {
 		return nil, err
 	}
 	event := &warehouse.Event{
 		// The same event sent twice, by the same client, is one event.
-		ID:   uuid.NewSHA1(uuid.NameSpaceURL, []byte(f.project.ID+"/"+f.client.Name+"/"+sent.ID)),
+		ID:   uuid.NewSHA1(uuid.NameSpaceURL, []byte(f.project.ID+"/"+f.client.Name+"/"+sent.Id)),
 		Time: at, Received: now, Source: f.client.Name, Name: sent.Name,
-		Visitor: sent.Visitor, Install: sent.Install, Account: sent.Account,
-		Country: sent.Country, OS: sent.OS, AppVersion: cut(sent.AppVersion, maxVersion),
-		Amount: sent.Amount, Currency: sent.Currency,
+		Visitor: given(sent.Visitor), Install: given(sent.Install), Account: given(sent.Account),
+		Country: given(sent.Country), OS: string(given(sent.Os)), AppVersion: cut(given(sent.AppVersion), maxVersion),
+		Amount: sent.Amount, Currency: given(sent.Currency),
 	}
-	if sent.Email != "" {
-		event.Email = f.project.HashEmail(sent.Email)
+	if email := given(sent.Email); email != "" {
+		event.Email = f.project.HashEmail(email)
 	}
-	if sent.UserAgent != "" {
-		browser := parseAgent(sent.UserAgent)
+	if agent != "" {
+		browser := parseAgent(agent)
 		event.Browser, event.Device = browser.browser, browser.device
 		if event.OS == "" {
 			event.OS = browser.os
 		}
 	}
-	if sent.URL != "" {
-		page, err := url.Parse(sent.URL)
+	if address := given(sent.Url); address != "" {
+		page, err := url.Parse(address)
 		if err != nil || page.Host == "" {
-			return nil, fmt.Errorf("url %q is not a whole URL", cut(sent.URL, maxPath))
+			return nil, fmt.Errorf("url %q is not a whole URL", cut(address, maxPath))
 		}
-		event.Path, event.Touch = visit(page, sent.Referrer)
+		event.Path, event.Touch = visit(page, given(sent.Referrer))
 	}
-	event.Properties, err = properties(sent.Properties)
+	event.Properties, err = properties(given(sent.Properties))
 	return event, err
 }
 
+// given is what was sent, or nothing.
+func given[T any](field *T) T {
+	if field == nil {
+		var nothing T
+		return nothing
+	}
+	return *field
+}
+
 // allowed checks the parts that do not depend on the clock.
-func (f sender) allowed(sent sentEvent) error {
-	if sent.ID == "" || len(sent.ID) > maxIdentifier {
-		return fmt.Errorf("id %q must be 1 to %d characters", cut(sent.ID, maxIdentifier), maxIdentifier)
+func (f sender) allowed(sent openapi.NewEvent) error {
+	if sent.Id == "" || len(sent.Id) > maxIdentifier {
+		return fmt.Errorf("id %q must be 1 to %d characters", cut(sent.Id, maxIdentifier), maxIdentifier)
 	}
 	if !domain.ValidEventName(sent.Name) {
 		return fmt.Errorf("name %q must be snake_case, 64 characters at most", cut(sent.Name, maxIdentifier))
@@ -240,50 +229,58 @@ func (f sender) allowed(sent sentEvent) error {
 			return err
 		}
 	}
+	said := false
 	for field, value := range map[string]string{
-		"visitor": sent.Visitor, "install": sent.Install, "account": sent.Account, "email": sent.Email,
+		"visitor": given(sent.Visitor), "install": given(sent.Install),
+		"account": given(sent.Account), "email": given(sent.Email),
 	} {
 		if len(value) > maxIdentifier {
 			return fmt.Errorf("%s is longer than %d characters", field, maxIdentifier)
 		}
+		said = said || value != ""
 	}
-	if sent.Visitor == "" && sent.Install == "" && sent.Account == "" && sent.Email == "" {
+	if !said {
 		return errors.New("visitor, install, account, email: one of them must say who did it")
 	}
 	return allowedDetails(sent)
 }
 
-func (f sender) allowedPublic(sent sentEvent) error {
+func (f sender) allowedPublic(sent openapi.NewEvent) error {
 	if !slices.Contains(f.client.Events, sent.Name) {
 		return fmt.Errorf("name %q is not one this client may send", sent.Name)
 	}
-	if sent.Visitor != "" || sent.Account != "" || sent.Email != "" || sent.Amount != nil {
+	if given(sent.Visitor) != "" || given(sent.Account) != "" || given(sent.Email) != "" || sent.Amount != nil {
 		return errors.New("visitor, account, email, amount: a public client may not say who someone is or what they paid")
 	}
 	return nil
 }
 
-func allowedDetails(sent sentEvent) error {
-	if sent.Country != "" && !countryCode.MatchString(sent.Country) {
-		return fmt.Errorf("country %q must be two capital letters", cut(sent.Country, maxVersion))
+func allowedDetails(sent openapi.NewEvent) error {
+	country, system, currency := given(sent.Country), string(given(sent.Os)), given(sent.Currency)
+	if country != "" && !countryCode.MatchString(country) {
+		return fmt.Errorf("country %q must be two capital letters", cut(country, maxVersion))
 	}
-	if sent.OS != "" && !slices.Contains(systems, sent.OS) {
-		return fmt.Errorf("os %q is not one of %s", cut(sent.OS, maxVersion), strings.Join(systems, ", "))
+	if system != "" && !slices.Contains(systems, system) {
+		return fmt.Errorf("os %q is not one of %s", cut(system, maxVersion), strings.Join(systems, ", "))
 	}
-	if sent.Amount != nil && !currencyCode.MatchString(sent.Currency) {
-		return fmt.Errorf("currency %q must be three small letters when there is an amount", cut(sent.Currency, maxVersion))
+	if sent.Amount != nil && !currencyCode.MatchString(currency) {
+		return fmt.Errorf("currency %q must be three small letters when there is an amount", cut(currency, maxVersion))
 	}
-	if sent.Amount == nil && sent.Currency != "" {
-		return fmt.Errorf("currency %q has no amount", cut(sent.Currency, maxVersion))
+	if sent.Amount == nil && currency != "" {
+		return fmt.Errorf("currency %q has no amount", cut(currency, maxVersion))
 	}
 	return nil
 }
 
-func (f sender) when(sent sentEvent, now time.Time) (time.Time, bool, error) {
-	if sent.Time == nil {
+func (f sender) when(sent *string, now time.Time) (time.Time, bool, error) {
+	if sent == nil {
 		return now, true, nil
 	}
-	at := sent.Time.UTC()
+	at, err := time.Parse(time.RFC3339, *sent)
+	if err != nil {
+		return at, false, fmt.Errorf("time %q is not a date and a time with its zone", cut(*sent, maxVersion))
+	}
+	at = at.UTC()
 	if f.client.Kind == domain.ClientPublic() {
 		// A phone's clock may be wrong; its events must not hold up the rest.
 		return at, at.Before(now.Add(maxFuture)) && at.After(now.Add(-maxPublicAge)), nil
@@ -294,14 +291,14 @@ func (f sender) when(sent sentEvent, now time.Time) (time.Time, bool, error) {
 	return at, true, nil
 }
 
-func properties(given map[string]any) (string, error) {
-	if len(given) == 0 {
+func properties(sent map[string]any) (string, error) {
+	if len(sent) == 0 {
 		return "", nil
 	}
-	if len(given) > maxProperties {
-		return "", fmt.Errorf("properties: %d is more than %d", len(given), maxProperties)
+	if len(sent) > maxProperties {
+		return "", fmt.Errorf("properties: %d is more than %d", len(sent), maxProperties)
 	}
-	for key, value := range given {
+	for key, value := range sent {
 		if !propertyKey.MatchString(key) {
 			return "", fmt.Errorf("property %q must be snake_case, 40 characters at most", cut(key, maxProperty))
 		}
@@ -318,43 +315,54 @@ func properties(given map[string]any) (string, error) {
 	var text bytes.Buffer
 	encoder := json.NewEncoder(&text)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(given); err != nil {
+	if err := encoder.Encode(sent); err != nil {
 		return "", fmt.Errorf("encode properties: %w", err)
 	}
 	return strings.TrimSpace(text.String()), nil
 }
 
-type forgetRequest struct {
-	Visitor string `json:"visitor"`
-	Install string `json:"install"`
-	Account string `json:"account"`
-	Email   string `json:"email"`
-}
-
 // forget deletes a person; a public client may only take back what an install sent.
-func (s *Server) forget(r *http.Request, from sender) (any, error) {
-	body, err := decode[forgetRequest](r)
+func (s *Server) forget(w http.ResponseWriter, r *http.Request, from sender) error {
+	body, err := decode[openapi.Forget](r)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if from.client.Kind == domain.ClientPublic() {
-		if body.Install == "" || body.Account != "" || body.Email != "" || body.Visitor != "" {
-			return nil, refuse(http.StatusBadRequest, "install: a public client may only forget an install")
+		if given(body.Install) == "" || given(body.Account) != "" || given(body.Email) != "" || given(body.Visitor) != "" {
+			return refuse(http.StatusBadRequest, "install: a public client may only forget an install")
 		}
-		return done{}, from.warehouse.ForgetInstall(r.Context(), from.client.Name, body.Install)
+		err = from.warehouse.ForgetInstall(r.Context(), from.client.Name, *body.Install)
+	} else {
+		var alias warehouse.Alias
+		if alias, err = from.alias(body); err != nil {
+			return err
+		}
+		err = from.warehouse.Forget(r.Context(), alias)
 	}
-	var alias warehouse.Alias
-	switch {
-	case body.Account != "":
-		alias = warehouse.Alias{Kind: domain.AliasAccount(), Value: body.Account}
-	case body.Email != "":
-		alias = warehouse.Alias{Kind: domain.AliasEmail(), Value: from.project.HashEmail(body.Email)}
-	case body.Install != "":
-		alias = warehouse.Alias{Kind: domain.AliasInstall(), Value: body.Install}
-	case body.Visitor != "":
-		alias = warehouse.Alias{Kind: domain.AliasVisitor(), Value: body.Visitor}
-	default:
-		return nil, refuse(http.StatusBadRequest, "account, email, install, visitor: one of them must say whom to forget")
+	if err != nil {
+		return err
 	}
-	return done{}, from.warehouse.Forget(r.Context(), alias)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (f sender) alias(body openapi.Forget) (warehouse.Alias, error) {
+	found := []warehouse.Alias{}
+	if account := given(body.Account); account != "" {
+		found = append(found, warehouse.Alias{Kind: domain.AliasAccount(), Value: account})
+	}
+	if email := given(body.Email); email != "" {
+		found = append(found, warehouse.Alias{Kind: domain.AliasEmail(), Value: f.project.HashEmail(email)})
+	}
+	if install := given(body.Install); install != "" {
+		found = append(found, warehouse.Alias{Kind: domain.AliasInstall(), Value: install})
+	}
+	if visitor := given(body.Visitor); visitor != "" {
+		found = append(found, warehouse.Alias{Kind: domain.AliasVisitor(), Value: visitor})
+	}
+	if len(found) != 1 {
+		return warehouse.Alias{}, refuse(http.StatusBadRequest,
+			"account, email, install, visitor: exactly one of them must say whom to forget, not %d", len(found))
+	}
+	return found[0], nil
 }

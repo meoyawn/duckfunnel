@@ -48,7 +48,7 @@ func (s *Server) newProject(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	if _, err := s.warehouse(project.ID); err != nil {
+	if _, err := s.warehouse(r.Context(), project.ID); err != nil {
 		return nil, err
 	}
 	return projectAnswer{project.ID, project.Slug, project.Name, domain.RoleOwner().String()}, nil
@@ -97,7 +97,7 @@ func (s *Server) viewing(r *http.Request) (*control.Membership, *warehouse.Wareh
 	if err != nil {
 		return nil, nil, err
 	}
-	open, err := s.warehouse(membership.Project.ID)
+	open, err := s.warehouse(r.Context(), membership.Project.ID)
 	return membership, open, err
 }
 
@@ -176,7 +176,7 @@ func (s *Server) hidePerson(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, refuse(http.StatusNotFound, "there is no such person")
 	}
-	open, err := s.warehouse(membership.Project.ID)
+	open, err := s.warehouse(r.Context(), membership.Project.ID)
 	if err != nil {
 		return nil, err
 	}

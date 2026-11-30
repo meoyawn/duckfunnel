@@ -18,7 +18,9 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/meoyawn/duckfunnel/api"
 	"github.com/meoyawn/duckfunnel/internal/control"
+	"github.com/meoyawn/duckfunnel/internal/openapi"
 	"github.com/meoyawn/duckfunnel/internal/warehouse"
 )
 
@@ -58,8 +60,8 @@ type Server struct {
 	// queries lets a few agents' queries run at once.
 	queries chan struct{}
 
-	mu         sync.Mutex
-	warehouses map[string]*warehouse.Warehouse
+	mu      sync.Mutex
+	tenants map[string]*tenant
 }
 
 // New opens the data and prepares the server.
@@ -83,14 +85,14 @@ func New(ctx context.Context, options Options) (*Server, error) {
 	s := &Server{
 		options: options, control: store, passkeys: passkeys, log: options.Log, limits: newLimits(),
 		programs: newPrograms(options.Outbound), queries: make(chan struct{}, maxQueries),
-		warehouses: map[string]*warehouse.Warehouse{},
+		tenants: map[string]*tenant{},
 	}
 	projects, err := store.Projects(ctx)
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	for _, project := range projects {
-		if _, err := s.warehouse(project.ID); err != nil {
+		if _, err := s.tenant(ctx, project.ID); err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
 	}
@@ -105,26 +107,11 @@ func (s *Server) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var all error
-	for id, open := range s.warehouses {
-		all = errors.Join(all, open.Close())
-		delete(s.warehouses, id)
+	for id, open := range s.tenants {
+		all = errors.Join(all, open.warehouse.Close())
+		delete(s.tenants, id)
 	}
 	return errors.Join(all, s.control.Close())
-}
-
-// warehouse opens a project's events once.
-func (s *Server) warehouse(projectID string) (*warehouse.Warehouse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if open, ok := s.warehouses[projectID]; ok {
-		return open, nil
-	}
-	open, err := warehouse.Open(filepath.Join(s.options.Data, projectsPath, projectID))
-	if err != nil {
-		return nil, err
-	}
-	s.warehouses[projectID] = open
-	return open, nil
 }
 
 // HTTP wraps the handler with timeouts.
@@ -141,22 +128,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write(api.Document)
+	})
 	s.routeIngest(mux)
 	s.routeOAuth(mux)
 	s.routeMCP(mux)
 
-	api := http.NewServeMux()
-	s.routeAuth(api)
-	s.routeProjects(api)
-	s.routeTeam(api)
-	s.routeClients(api)
-	s.routeReports(api)
-	s.routeTokens(api)
-	api.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	private := http.NewServeMux()
+	s.routeAuth(private)
+	s.routeProjects(private)
+	s.routeTeam(private)
+	s.routeClients(private)
+	s.routeReports(private)
+	s.routeTokens(private)
+	private.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusNotFound, "there is nothing here")
 	})
 	// The dashboard's cookie is only good for its own pages.
-	mux.Handle("/api/", http.NewCrossOriginProtection().Handler(api))
+	mux.Handle("/api/", http.NewCrossOriginProtection().Handler(private))
 	mux.Handle("/", s.dashboard())
 	return secure(mux)
 }
@@ -271,7 +262,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	_ = json.NewEncoder(w).Encode(openapi.Refusal{Error: message})
 }
 
 // decode reads a request's JSON body into a value.
@@ -331,11 +322,11 @@ func (s *Server) Backup(ctx context.Context) ([]string, error) {
 	}
 	paths := []string{path}
 	for _, project := range projects {
-		open, err := s.warehouse(project.ID)
+		open, err := s.tenant(ctx, project.ID)
 		if err != nil {
 			return nil, err
 		}
-		path, err := open.Backup(ctx)
+		path, err := open.warehouse.Backup(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("back up project %s: %w", project.Slug, err)
 		}

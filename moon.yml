@@ -14,7 +14,19 @@ fileGroups:
     - web/vite.config.ts
     - web/src/**/*
     - web/public/**/*
+  api:
+    - api/openapi.yaml
 tasks:
+  codegen:
+    description: Generate the server's wire types from api/openapi.yaml with oasmith.
+    inputs: ['@group(api)']
+    outputs: [internal/openapi/**/*]
+    script: |-
+      set -euo pipefail
+      rm -rf internal/openapi
+      oasmith --openapi api/openapi.yaml --mode types --lang go --out internal/openapi
+    options:
+      cache: true
   web-install:
     inputs: [web/package.json, web/aube-lock.yaml]
     script: |-
@@ -39,8 +51,8 @@ tasks:
     options:
       cache: true
   lint:
-    deps: [~:web]
-    inputs: ['@group(go)', .golangci.yaml]
+    deps: [~:codegen, ~:web]
+    inputs: ['@group(api)', '@group(go)', .golangci.yaml]
     script: |-
       set -euo pipefail
       golangci-lint fmt
@@ -49,16 +61,16 @@ tasks:
       cache: true
   e2e:
     description: Drive the real binary over HTTP.
-    deps: [~:web]
-    inputs: ['@group(go)', '@group(web)']
+    deps: [~:codegen, ~:web]
+    inputs: ['@group(api)', '@group(go)', '@group(web)']
     script: |-
       set -euo pipefail
       go test -count=1 -timeout=5m ./e2e
     options:
       cache: true
   build:
-    deps: [~:web]
-    inputs: ['@group(go)', '@group(web)']
+    deps: [~:codegen, ~:web]
+    inputs: ['@group(api)', '@group(go)', '@group(web)']
     script: |-
       set -euo pipefail
       go build -trimpath -ldflags="-s -w" -o .cache/duckfunnel ./cmd/duckfunnel

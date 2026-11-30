@@ -79,7 +79,19 @@ func (s *Server) newClient(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
+	if err := s.clientsChanged(r, membership); err != nil {
+		return nil, err
+	}
 	return secretAnswer{client.ID, secret}, nil
+}
+
+// clientsChanged makes ingest follow a change at once.
+func (s *Server) clientsChanged(r *http.Request, membership *control.Membership) error {
+	open, err := s.tenant(r.Context(), membership.Project.ID)
+	if err != nil {
+		return err
+	}
+	return s.load(r.Context(), open)
 }
 
 type saveClientRequest struct {
@@ -102,7 +114,7 @@ func (s *Server) saveClient(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err := s.control.SetClientEvents(r.Context(), client, body.Events); err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	return done{}, nil
+	return done{}, s.clientsChanged(r, membership)
 }
 
 func (s *Server) rotateClient(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -114,6 +126,9 @@ func (s *Server) rotateClient(_ http.ResponseWriter, r *http.Request) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := s.clientsChanged(r, membership); err != nil {
+		return nil, err
+	}
 	return secretAnswer{r.PathValue("client"), secret}, nil
 }
 
@@ -122,5 +137,8 @@ func (s *Server) revokeClient(_ http.ResponseWriter, r *http.Request) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	return done{}, s.control.RevokeClient(r.Context(), membership.Project.ID, r.PathValue("client"))
+	if err := s.control.RevokeClient(r.Context(), membership.Project.ID, r.PathValue("client")); err != nil {
+		return nil, err
+	}
+	return done{}, s.clientsChanged(r, membership)
 }

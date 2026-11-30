@@ -159,3 +159,34 @@ func TestClients(t *testing.T) {
 	owner.do(owner.jar, http.MethodDelete, "/api/projects/shop/clients/"+web.ID, nil, nil)
 	expect(t, "a revoked client", s.send(replaced, "/v1/events", one).status, http.StatusUnauthorized)
 }
+
+// Clients are kept in memory for ingest, so what a team changes about one must count from the next event on.
+func TestClientChangesCountAtOnce(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.project("other")
+	other := s.client("other", "backend", "server")
+	try := func(what string, from credentials, want int) {
+		t.Helper()
+		event := object{"id": what, "name": "played", "install": "i1"}
+		expect(t, what, s.send(from, "/v1/events", object{"events": []object{event}}).status, want)
+	}
+	try("a client", s.backend, http.StatusOK)
+	try("a project that was just made", other, http.StatusOK)
+	try("another project's client of the same name", credentials{other.ID, s.backend.Secret}, http.StatusUnauthorized)
+	try("an ID without a project", credentials{"backend", s.backend.Secret}, http.StatusUnauthorized)
+
+	path := "/api/projects/shop/clients/" + s.backend.ID
+	rotated := parse[credentials](t, s.owner.post(path+"/rotate", object{}).body)
+	try("the secret from before", s.backend, http.StatusUnauthorized)
+	try("the new secret", rotated, http.StatusOK)
+	s.owner.do(s.owner.jar, http.MethodDelete, path, nil, nil)
+	try("a revoked client", rotated, http.StatusUnauthorized)
+
+	try("an app's event", s.app, http.StatusOK)
+	allowed := s.owner.do(s.owner.jar, http.MethodPut, "/api/projects/shop/clients/"+s.app.ID, nil, object{
+		"events": []string{"app_opened"},
+	})
+	expect(t, "a shorter list", allowed.status, http.StatusOK)
+	try("an event that is no longer on it", s.app, http.StatusBadRequest)
+}

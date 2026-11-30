@@ -87,7 +87,7 @@ func (s *Server) reading(
 	if err != nil {
 		return nil, nil, err
 	}
-	open, err := s.warehouse(membership.Project.ID)
+	open, err := s.warehouse(ctx, membership.Project.ID)
 	return &membership.Project, open, err
 }
 

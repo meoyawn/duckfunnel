@@ -1,0 +1,194 @@
+openapi: 3.2.0
+info:
+  title: duckfunnel
+  version: 1.0.0
+  description: >-
+    What a product's clients send to duckfunnel: a website, a backend, an app.
+    They all call the same operations, with a client's ID and secret as HTTP
+    Basic credentials.
+
+
+    A client ID is `<project>.<name>`: it says which project's database the
+    events go to, and the name becomes their source. A `server` client keeps
+    its secret and may say who someone is and what they paid. A `public`
+    client ships in an app, where anyone can read its secret, so it may only
+    send the events it is allowed to, for an install, a limited number of them.
+
+
+    Sending an event again is safe: the same `id` from the same client is
+    stored once.
+servers:
+  - url: https://analytics.example.com
+security:
+  - client: []
+paths:
+  /v1/events:
+    post:
+      operationId: sendEvents
+      summary: Store events
+      description: >-
+        Either every event is stored or none. On 429 and 5xx, send them again
+        later, with the same IDs. On any other error, they will never be taken.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewEvents"
+      responses:
+        "200":
+          description: The events are stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stored"
+        default:
+          $ref: "#/components/responses/Refused"
+  /v1/forget:
+    post:
+      operationId: forget
+      summary: Delete a person
+      description: >-
+        Deletes everything known about a person, found by one of their IDs. A
+        public client can only take back what an install sent through it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Forget"
+      responses:
+        "204":
+          description: They are gone, or were never here.
+        default:
+          $ref: "#/components/responses/Refused"
+components:
+  securitySchemes:
+    client:
+      type: http
+      scheme: basic
+      description: A client's ID as the user name, its secret as the password.
+  responses:
+    Refused:
+      description: Nothing was changed, and why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Refusal"
+  schemas:
+    NewEvents:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: At most 100 from a public client.
+          items:
+            $ref: "#/components/schemas/NewEvent"
+    NewEvent:
+      type: object
+      description: >-
+        Something someone did. At least one of `visitor`, `install`, `account`
+        and `email` says who; two or more in one event join them into one
+        person.
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The client's own ID for the event, which makes sending it again safe.
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,63}$"
+          examples: [page_viewed]
+        time:
+          type: string
+          format: date-time
+          description: When it happened; now, if left out.
+        visitor:
+          type: string
+          maxLength: 200
+          description: A browser's cookie ID.
+        install:
+          type: string
+          maxLength: 200
+          description: An app's install ID.
+        account:
+          type: string
+          maxLength: 200
+          description: The product's own user ID.
+        email:
+          type: string
+          maxLength: 200
+          description: Only a keyed hash of it is stored.
+        url:
+          type: string
+          description: >-
+            The page's whole URL. Its path and utm parameters are stored, the
+            rest of it is not.
+        referrer:
+          type: string
+          description: The page's referrer. Only its host is stored.
+        user_agent:
+          type: string
+          description: Read for the browser, device and system, and not stored.
+        country:
+          type: string
+          pattern: "^[A-Z]{2}$"
+        os:
+          $ref: "#/components/schemas/System"
+        app_version:
+          type: string
+          maxLength: 40
+        amount:
+          type: integer
+          format: int64
+          description: Money in the currency's smallest unit, negative for a refund.
+        currency:
+          type: string
+          pattern: "^[a-z]{3}$"
+        properties:
+          type: object
+          maxProperties: 20
+          description: Anything else. Values are strings of at most 300 characters, numbers or booleans.
+          additionalProperties: true
+    System:
+      type: string
+      enum: [ios, android, macos, windows, linux, chromeos]
+    Stored:
+      type: object
+      required: [accepted, duplicate, dropped]
+      properties:
+        accepted:
+          type: integer
+          format: int64
+        duplicate:
+          type: integer
+          format: int64
+          description: Stored before.
+        dropped:
+          type: integer
+          format: int64
+          description: Page views of bots, and an app's events whose clock is far off.
+    Forget:
+      type: object
+      description: Exactly one of them.
+      properties:
+        visitor:
+          type: string
+        install:
+          type: string
+        account:
+          type: string
+        email:
+          type: string
+    Refusal:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          examples: ["events[0]: name \"Page Viewed\" must be snake_case, 64 characters at most"]

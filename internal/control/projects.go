@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/meoyawn/duckfunnel/internal/domain"
 )
 
@@ -49,6 +50,10 @@ func (p *Project) HashEmail(email string) string {
 func (s *Store) NewProject(ctx context.Context, slug, name, ownerID string) (*Project, error) {
 	if !slugPattern.MatchString(slug) {
 		return nil, fmt.Errorf("project slug %q must be lowercase letters, digits and dashes, 40 at most", slug)
+	}
+	// A project is found by its ID or its slug, so a slug must not look like an ID.
+	if _, err := uuid.Parse(slug); err == nil {
+		return nil, fmt.Errorf("project slug %q looks like an ID", slug)
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("project name %q is empty", name)
@@ -218,7 +223,16 @@ func ownerLeft(ctx context.Context, tx *sql.Tx, projectID string) error {
 	return nil
 }
 
-// Client is something that sends events: a website, an app, a backend.
+// clientSeparator is in neither a project's ID nor a client's name.
+const clientSeparator = "."
+
+// ClientProject reads the project out of a client's ID, so an event finds its database by the ID alone.
+func ClientProject(clientID string) (string, bool) {
+	project, name, ok := strings.Cut(clientID, clientSeparator)
+	return project, ok && clientName.MatchString(name) && uuid.Validate(project) == nil
+}
+
+// Client is something that sends events: a website, an app, a backend. Its ID is its project's and its name.
 type Client struct {
 	ID        string
 	ProjectID string
@@ -248,7 +262,7 @@ func (s *Store) NewClient(
 	}
 	secret, now := newSecret("dfk_"), s.now()
 	client := &Client{
-		ID: name + "_" + newSecret("")[:16], ProjectID: projectID, Name: name, Kind: kind, Events: events,
+		ID: projectID + clientSeparator + name, ProjectID: projectID, Name: name, Kind: kind, Events: events,
 		Created: now.UTC(), secret: digest(secret),
 	}
 	_, err = s.db.ExecContext(ctx, "INSERT INTO clients VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
@@ -338,17 +352,9 @@ func (s *Store) Client(ctx context.Context, projectID, id string) (*Client, erro
 	return client, nil
 }
 
-// Authenticate finds the client that an ID and a secret name.
-func (s *Store) Authenticate(ctx context.Context, id, secret string) (*Client, error) {
-	client := &Client{}
-	err := scanClient(s.db.QueryRowContext(ctx, clientColumns+"id IS ? AND revoked IS NULL", id), client)
-	if err != nil {
-		return nil, missing(err)
-	}
-	if subtle.ConstantTimeCompare(client.secret, digest(secret)) != 1 {
-		return nil, ErrNotFound
-	}
-	return client, nil
+// Proves says whether a secret is the client's.
+func (c *Client) Proves(secret string) bool {
+	return !c.Revoked && subtle.ConstantTimeCompare(c.secret, digest(secret)) == 1
 }
 
 // UseClient records that a client sent something.
