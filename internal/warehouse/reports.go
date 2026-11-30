@@ -1,0 +1,490 @@
+package warehouse
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/meoyawn/duckfunnel/internal/domain"
+)
+
+const (
+	daysInWeek  = 7
+	daysInMonth = 28
+	day         = 24 * time.Hour
+	dateFormat  = "2006-01-02"
+	maxRows     = 500
+)
+
+// Range is whole UTC days, both ends included.
+type Range struct {
+	From time.Time
+	To   time.Time
+}
+
+// NewRange parses two dates.
+func NewRange(from, to string) (Range, error) {
+	start, err := time.Parse(dateFormat, from)
+	if err != nil {
+		return Range{}, fmt.Errorf("from %q must be a date like 2026-11-30", from)
+	}
+	end, err := time.Parse(dateFormat, to)
+	if err != nil {
+		return Range{}, fmt.Errorf("to %q must be a date like 2026-11-30", to)
+	}
+	if end.Before(start) {
+		return Range{}, fmt.Errorf("to %q is before from %q", to, from)
+	}
+	const longest = 5 * 366 * day
+	if end.Sub(start) > longest {
+		return Range{}, fmt.Errorf("from %q to %q is longer than 5 years", from, to)
+	}
+	return Range{start, end}, nil
+}
+
+// LastDays is the range that ends today.
+func LastDays(days int) Range {
+	today := time.Now().UTC().Truncate(day)
+	return Range{today.Add(-time.Duration(days-1) * day), today}
+}
+
+// end is the first moment after the range.
+func (r Range) end() time.Time { return r.To.Add(day) }
+
+// Previous is the range of the same length right before.
+func (r Range) Previous() Range {
+	length := r.end().Sub(r.From)
+	return Range{r.From.Add(-length), r.From.Add(-day)}
+}
+
+// in is a placeholder list for a condition, with its values; an empty list matches nothing.
+func in(values []string) (string, []any) {
+	if len(values) == 0 {
+		return "(NULL)", nil
+	}
+	args := make([]any, len(values))
+	for i, value := range values {
+		args[i] = value
+	}
+	return "(" + strings.TrimSuffix(strings.Repeat("?, ", len(values)), ", ") + ")", args
+}
+
+// ActiveDay is how many people were active on a day, and in the 7 and 28 days that end with it.
+type ActiveDay struct {
+	Day string `json:"day"`
+	DAU int64  `json:"dau"`
+	WAU int64  `json:"wau"`
+	MAU int64  `json:"mau"`
+}
+
+// Active counts active people per day, once each however many devices they use. A source narrows it to a surface.
+func (w *Warehouse) Active(ctx context.Context, events []string, source string, r Range) ([]ActiveDay, error) {
+	list, args := in(events)
+	query := `
+		WITH days AS (
+		  SELECT DISTINCT person, "time"::DATE AS day FROM activity
+		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND "time" >= ? AND "time" < ?
+		),
+		gaps AS (SELECT day, lead(day) OVER (PARTITION BY person ORDER BY day) AS again FROM days),
+		-- Each active day covers the window that starts with it, until the person is active again.
+		deltas AS (
+		  SELECT day, 1 AS d1, 1 AS d7, 1 AS d28 FROM gaps
+		  UNION ALL SELECT day + 1, -1, 0, 0 FROM gaps
+		  UNION ALL SELECT least(day + 7, coalesce(again, day + 7)), 0, -1, 0 FROM gaps
+		  UNION ALL SELECT least(day + 28, coalesce(again, day + 28)), 0, 0, -1 FROM gaps
+		),
+		calendar AS (SELECT unnest(range(?::DATE, ?::DATE, INTERVAL 1 DAY))::DATE AS day),
+		totals AS (
+		  SELECT c.day, coalesce(sum(d.d1), 0) AS d1, coalesce(sum(d.d7), 0) AS d7, coalesce(sum(d.d28), 0) AS d28
+		  FROM calendar AS c LEFT JOIN deltas AS d ON d.day = c.day GROUP BY c.day
+		)
+		SELECT strftime(day, '%Y-%m-%d'), (sum(d1) OVER w)::BIGINT, (sum(d7) OVER w)::BIGINT, (sum(d28) OVER w)::BIGINT
+		FROM totals WINDOW w AS (ORDER BY day) ORDER BY day`
+	start := r.From.Add(-(daysInMonth - 1) * day)
+	args = append(args, source, source, start, r.end(), start.Format(dateFormat), r.end().Format(dateFormat))
+	all, err := collect(ctx, w.db, query, args, func(rows *sql.Rows, each *ActiveDay) error {
+		return rows.Scan(&each.Day, &each.DAU, &each.WAU, &each.MAU)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("active people: %w", err)
+	}
+	// The days before the range only fill its windows.
+	return all[min(len(all), daysInMonth-1):], nil
+}
+
+// SourceActive is a surface's share of the active people. A person on two surfaces is in both.
+type SourceActive struct {
+	Source string `json:"source"`
+	DAU    int64  `json:"dau"`
+	WAU    int64  `json:"wau"`
+	MAU    int64  `json:"mau"`
+}
+
+// ActiveBySource counts the active people of each surface on one day.
+func (w *Warehouse) ActiveBySource(ctx context.Context, events []string, on time.Time) ([]SourceActive, error) {
+	list, args := in(events)
+	query := `
+		SELECT source,
+		  count(DISTINCT person) FILTER ("time" >= ?), count(DISTINCT person) FILTER ("time" >= ?), count(DISTINCT person)
+		FROM activity WHERE "name" IN ` + list + ` AND "time" >= ? AND "time" < ?
+		GROUP BY source ORDER BY 4 DESC, 1`
+	all := append([]any{on, on.Add(-(daysInWeek - 1) * day)}, args...)
+	all = append(all, on.Add(-(daysInMonth-1)*day), on.Add(day))
+	found, err := collect(ctx, w.db, query, all, func(rows *sql.Rows, each *SourceActive) error {
+		return rows.Scan(&each.Source, &each.DAU, &each.WAU, &each.MAU)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("active people by source: %w", err)
+	}
+	return found, nil
+}
+
+// Money is a sum in one currency, in its smallest unit.
+type Money struct {
+	Currency string `json:"currency"`
+	Amount   int64  `json:"amount"`
+}
+
+// EventCount is how often an event happened, and to how many people.
+type EventCount struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Count  int64  `json:"count"`
+	People int64  `json:"people"`
+	Last   string `json:"last"`
+}
+
+// Events counts every event of a range.
+func (w *Warehouse) Events(ctx context.Context, r Range) ([]EventCount, error) {
+	found, err := collect(ctx, w.db, `
+		SELECT "name", source, count(*), count(DISTINCT person), strftime(max("time"), '%Y-%m-%dT%H:%M:%SZ')
+		FROM activity WHERE "time" >= ? AND "time" < ? GROUP BY ALL ORDER BY 3 DESC, 1, 2 LIMIT ?`,
+		[]any{r.From, r.end(), maxRows}, func(rows *sql.Rows, each *EventCount) error {
+			return rows.Scan(&each.Name, &each.Source, &each.Count, &each.People, &each.Last)
+		})
+	if err != nil {
+		return nil, fmt.Errorf("event counts: %w", err)
+	}
+	return found, nil
+}
+
+// Totals is how many people did any of the events in a range.
+func (w *Warehouse) Totals(ctx context.Context, events []string, r Range) (int64, error) {
+	list, args := in(events)
+	var people int64
+	err := w.db.QueryRowContext(ctx,
+		`SELECT count(DISTINCT person) FROM activity WHERE "name" IN `+list+` AND "time" >= ? AND "time" < ?`,
+		append(args, r.From, r.end())...).Scan(&people)
+	if err != nil {
+		return 0, fmt.Errorf("people of events: %w", err)
+	}
+	return people, nil
+}
+
+// Daily is a day's count of people.
+type Daily struct {
+	Day    string `json:"day"`
+	People int64  `json:"people"`
+}
+
+// DailyPeople counts the people who did any of the events, per day.
+func (w *Warehouse) DailyPeople(ctx context.Context, events []string, r Range) ([]Daily, error) {
+	list, args := in(events)
+	query := `
+		SELECT strftime(c.day, '%Y-%m-%d'), count(DISTINCT a.person)
+		FROM (SELECT unnest(range(?::DATE, ?::DATE, INTERVAL 1 DAY))::DATE AS day) AS c
+		LEFT JOIN (SELECT person, "time"::DATE AS day FROM activity
+		  WHERE "name" IN ` + list + ` AND "time" >= ? AND "time" < ?) AS a ON a.day = c.day
+		GROUP BY c.day ORDER BY c.day`
+	all := append([]any{r.From.Format(dateFormat), r.end().Format(dateFormat)}, args...)
+	found, err := collect(ctx, w.db, query, append(all, r.From, r.end()), func(rows *sql.Rows, each *Daily) error {
+		return rows.Scan(&each.Day, &each.People)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("daily people: %w", err)
+	}
+	return found, nil
+}
+
+// Revenue sums the events that carry an amount; refunds carry a negative one.
+func (w *Warehouse) Revenue(ctx context.Context, r Range) ([]Money, error) {
+	found, err := collect(ctx, w.db, `
+		SELECT currency, sum(amount)::BIGINT FROM activity
+		WHERE amount IS NOT NULL AND "time" >= ? AND "time" < ? GROUP BY currency ORDER BY 2 DESC, 1`,
+		[]any{r.From, r.end()}, func(rows *sql.Rows, each *Money) error { return rows.Scan(&each.Currency, &each.Amount) })
+	if err != nil {
+		return nil, fmt.Errorf("revenue: %w", err)
+	}
+	return found, nil
+}
+
+// stepCondition is true for an event that counts as the step.
+func stepCondition(step domain.Step) (string, []any) {
+	list, args := in(step.Events)
+	condition := `e."name" IN ` + list
+	if len(step.Sources) > 0 {
+		sources, sourceArgs := in(step.Sources)
+		condition += " AND e.source IN " + sources
+		args = append(args, sourceArgs...)
+	}
+	return condition, args
+}
+
+// Breakdown is what a funnel can be split by.
+type Breakdown struct{ value string }
+
+const (
+	byNothing  = ""
+	byChannel  = "channel"
+	bySource   = "source"
+	byCampaign = "campaign"
+	byReferrer = "referrer"
+	byLanding  = "landing"
+	byCountry  = "country"
+)
+
+// NewBreakdownFromValue parses a submitted breakdown.
+func NewBreakdownFromValue(value string) (Breakdown, error) {
+	switch value {
+	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry:
+		return Breakdown{value}, nil
+	default:
+		return Breakdown{}, fmt.Errorf(
+			"breakdown %q is not one of channel, source, campaign, referrer, landing, country", value)
+	}
+}
+
+// BreakdownChannel splits by the kind of place people came from.
+func BreakdownChannel() Breakdown { return Breakdown{byChannel} }
+
+func (b Breakdown) String() string { return b.value }
+
+// column is the person's first-touch column of the breakdown.
+func (b Breakdown) column() string {
+	switch b.value {
+	case byChannel:
+		return "p.channel"
+	case bySource:
+		return "coalesce(p.utm_source, p.referrer)"
+	case byCampaign:
+		return "p.utm_campaign"
+	case byReferrer:
+		return "p.referrer"
+	case byLanding:
+		return "p.landing"
+	case byCountry:
+		return "p.country"
+	default:
+		return "NULL"
+	}
+}
+
+// FunnelStep is how many people got this far.
+type FunnelStep struct {
+	Label  string `json:"label"`
+	People int64  `json:"people"`
+	// Everyone is who did this step in the range at all, whether or not an earlier step is known.
+	Everyone int64 `json:"everyone"`
+	// MedianSeconds is how long the step took from the one before.
+	MedianSeconds *float64 `json:"medianSeconds"`
+}
+
+// Funnel counts the people who entered in the range and how far they got within the funnel's window.
+func (w *Warehouse) Funnel(ctx context.Context, funnel domain.Funnel, r Range) ([]FunnelStep, error) {
+	with, args := funnelSteps(funnel, r)
+	var parts []string
+	for i, step := range funnel.Steps {
+		condition, conditionArgs := stepCondition(step)
+		waited := "NULL::DOUBLE"
+		if i > 0 {
+			waited = fmt.Sprintf("(SELECT median(epoch(reached - prior)) FROM s%d)", i)
+		}
+		parts = append(parts, fmt.Sprintf(`
+			SELECT %d AS n, (SELECT count(*) FROM s%d),
+			  (SELECT count(DISTINCT e.person) FROM activity AS e WHERE %s AND e."time" >= ? AND e."time" < ?), %s`,
+			i, i, condition, waited))
+		args = append(args, conditionArgs...)
+		args = append(args, r.From, r.end())
+	}
+	n := 0
+	found, err := collect(ctx, w.db, with+strings.Join(parts, " UNION ALL ")+" ORDER BY n", args,
+		func(rows *sql.Rows, each *FunnelStep) error {
+			var at int
+			err := rows.Scan(&at, &each.People, &each.Everyone, &each.MedianSeconds)
+			each.Label = funnel.Steps[n].Label
+			n++
+			return err
+		})
+	if err != nil {
+		return nil, fmt.Errorf("funnel %q: %w", funnel.ID, err)
+	}
+	return found, nil
+}
+
+// funnelSteps is one CTE per step: who reached it and when, starting with their first entry in the range.
+func funnelSteps(funnel domain.Funnel, r Range) (string, []any) {
+	var ctes []string
+	var args []any
+	for i, step := range funnel.Steps {
+		condition, conditionArgs := stepCondition(step)
+		if i == 0 {
+			ctes = append(ctes, `s0 AS MATERIALIZED (
+				SELECT e.person, min(e."time") AS entered, min(e."time") AS reached, min(e."time") AS prior
+				FROM activity AS e WHERE `+condition+` AND e."time" >= ? AND e."time" < ? GROUP BY e.person)`)
+			args = append(args, conditionArgs...)
+			args = append(args, r.From, r.end())
+			continue
+		}
+		ctes = append(ctes, fmt.Sprintf(`s%d AS MATERIALIZED (
+			SELECT s.person, s.entered, min(e."time") AS reached, s.reached AS prior
+			FROM s%d AS s JOIN activity AS e ON e.person = s.person
+			WHERE %s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
+			GROUP BY s.person, s.entered, s.reached)`, i, i-1, condition))
+		args = append(args, conditionArgs...)
+		args = append(args, funnel.WindowDays)
+	}
+	return "WITH " + strings.Join(ctes, ",\n"), args
+}
+
+// AttributionRow is one origin: how far its people got, and what they paid.
+type AttributionRow struct {
+	Origin  string  `json:"origin"`
+	People  []int64 `json:"people"`
+	Revenue []Money `json:"revenue"`
+}
+
+// Attribution splits a funnel by where its people first came from.
+//
+// Revenue is all that these people ever paid, so a range's origins keep growing as their people renew.
+func (w *Warehouse) Attribution(
+	ctx context.Context, funnel domain.Funnel, by Breakdown, r Range,
+) ([]AttributionRow, error) {
+	with, args := funnelSteps(funnel, r)
+	columns := make([]string, 0, len(funnel.Steps))
+	joins := make([]string, 0, len(funnel.Steps))
+	for i := range funnel.Steps {
+		columns = append(columns, fmt.Sprintf("count(s%d.person)", i))
+		if i > 0 {
+			joins = append(joins, fmt.Sprintf("LEFT JOIN s%d ON s%d.person = s0.person", i, i))
+		}
+	}
+	origin := "coalesce(" + by.column() + ", '')"
+	query := with + `
+		SELECT ` + origin + `, ` + strings.Join(columns, ", ") + `
+		FROM s0 LEFT JOIN people AS p ON p.id = s0.person ` + strings.Join(joins, " ") + `
+		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`
+	found, err := collect(ctx, w.db, query, append(slices.Clip(args), maxRows),
+		func(rows *sql.Rows, each *AttributionRow) error {
+			each.People, each.Revenue = make([]int64, len(funnel.Steps)), []Money{}
+			into := []any{&each.Origin}
+			for i := range each.People {
+				into = append(into, &each.People[i])
+			}
+			return rows.Scan(into...)
+		})
+	if err != nil {
+		return nil, fmt.Errorf("attribution: %w", err)
+	}
+	return found, w.addRevenue(ctx, with, args, origin, found)
+}
+
+func (w *Warehouse) addRevenue(
+	ctx context.Context, with string, args []any, origin string, into []AttributionRow,
+) error {
+	type paid struct {
+		origin string
+		money  Money
+	}
+	found, err := collect(ctx, w.db, with+`
+		SELECT `+origin+`, a.currency, sum(a.amount)::BIGINT
+		FROM s0 LEFT JOIN people AS p ON p.id = s0.person JOIN activity AS a ON a.person = s0.person
+		WHERE a.amount IS NOT NULL GROUP BY 1, 2 ORDER BY 3 DESC, 2`, args,
+		func(rows *sql.Rows, each *paid) error {
+			return rows.Scan(&each.origin, &each.money.Currency, &each.money.Amount)
+		})
+	if err != nil {
+		return fmt.Errorf("attribution revenue: %w", err)
+	}
+	at := map[string]int{}
+	for i := range into {
+		at[into[i].Origin] = i
+	}
+	for _, each := range found {
+		if i, ok := at[each.origin]; ok {
+			into[i].Revenue = append(into[i].Revenue, each.money)
+		}
+	}
+	return nil
+}
+
+// Cohort is the people first active in one week, and how many came back in each week since.
+type Cohort struct {
+	Week   string  `json:"week"`
+	People int64   `json:"people"`
+	Weeks  []int64 `json:"weeks"`
+}
+
+// Retention follows people from the week they were first active.
+func (w *Warehouse) Retention(ctx context.Context, events []string, weeks int) ([]Cohort, error) {
+	list, args := in(events)
+	type cell struct {
+		week   string
+		offset int
+		people int64
+	}
+	found, err := collect(ctx, w.db, `
+		WITH active AS (
+		  SELECT DISTINCT person, date_trunc('week', "time")::DATE AS week FROM activity WHERE "name" IN `+list+`
+		),
+		cohorts AS (SELECT person, min(week) AS week FROM active GROUP BY person)
+		SELECT strftime(c.week, '%Y-%m-%d'), ((a.week - c.week) // 7)::INTEGER, count(*)
+		FROM cohorts AS c JOIN active AS a ON a.person = c.person
+		WHERE c.week >= date_trunc('week', ?::DATE)::DATE - ?::INTEGER
+		GROUP BY ALL ORDER BY 1, 2`,
+		append(args, time.Now().UTC().Format(dateFormat), (weeks-1)*daysInWeek),
+		func(rows *sql.Rows, each *cell) error { return rows.Scan(&each.week, &each.offset, &each.people) })
+	if err != nil {
+		return nil, fmt.Errorf("retention: %w", err)
+	}
+	cohorts := []Cohort{}
+	for _, each := range found {
+		if len(cohorts) == 0 || cohorts[len(cohorts)-1].Week != each.week {
+			started, parseErr := time.Parse(dateFormat, each.week)
+			if parseErr != nil {
+				return nil, fmt.Errorf("cohort week %q: %w", each.week, parseErr)
+			}
+			length := int(time.Since(started)/(daysInWeek*day)) + 1
+			cohorts = append(cohorts, Cohort{Week: each.week, Weeks: make([]int64, max(length, 1))})
+		}
+		cohort := &cohorts[len(cohorts)-1]
+		if each.offset == 0 {
+			cohort.People = each.people
+		}
+		if each.offset < len(cohort.Weeks) {
+			cohort.Weeks[each.offset] = each.people
+		}
+	}
+	return cohorts, nil
+}
+
+func collect[T any](
+	ctx context.Context, db *sql.DB, query string, args []any, scan func(rows *sql.Rows, each *T) error,
+) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := []T{}
+	for rows.Next() {
+		var each T
+		if err := scan(rows, &each); err != nil {
+			return nil, err
+		}
+		found = append(found, each)
+	}
+	return found, rows.Err()
+}

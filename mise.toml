@@ -1,0 +1,6 @@
+[tools]
+go = "1.27.4"
+node = "26.13.1"
+"aqua:moonrepo/moon" = "2.5.6"
+"aqua:golangci/golangci-lint" = "2.14.0"
+"aqua:endevco/aube" = "2.10.1"

@@ -1,0 +1,351 @@
+package e2e_test
+
+import (
+	"fmt"
+	"net/http"
+	"syscall"
+	"testing"
+)
+
+const config = `{
+  "visitEvents": ["page_viewed"],
+  "activeEvents": ["played"],
+  "funnels": [{"id": "main", "name": "Visit to paid", "windowDays": 30, "steps": [
+    {"label": "Visited", "events": ["page_viewed"]},
+    {"label": "Opened", "events": ["app_opened"], "sources": ["app"]},
+    {"label": "Signed up", "events": ["signed_up"]},
+    {"label": "Paid", "events": ["paid"]}
+  ]}]
+}`
+
+type funnel struct {
+	Steps []struct {
+		Label    string
+		People   int
+		Everyone int
+	}
+}
+
+type attribution struct {
+	Rows []struct {
+		Origin  string
+		People  []int
+		Revenue []struct {
+			Currency string
+			Amount   int
+		}
+	}
+}
+
+// shop is a project with the three clients a product has, and its owner.
+type shop struct {
+	*server
+
+	owner             *browser
+	web, app, backend credentials
+}
+
+func newShop(t *testing.T) *shop {
+	t.Helper()
+	s := newServer(t)
+	made := &shop{server: s, owner: s.owner("shop")}
+	s.adminWith(config, "config", "--project", "shop")
+	made.web = s.client("shop", "web", "server")
+	made.app = s.client("shop", "app", "public", "app_opened", "played")
+	made.backend = s.client("shop", "backend", "server")
+	return made
+}
+
+func visit(visitor, at, page, referrer string) object {
+	return object{"name": "page_viewed", "visitor": visitor, "time": at, "url": page, "referrer": referrer}
+}
+
+func (s *shop) funnel(query string) []int {
+	s.t.Helper()
+	var people []int
+	for _, step := range read[funnel](s.owner, "/api/projects/shop/funnel?"+query).Steps {
+		people = append(people, step.People)
+	}
+	return people
+}
+
+const november = "from=2026-11-01&to=2026-11-30"
+
+// One person visits, installs, signs up and pays, on three clients that do not know each other.
+func TestPersonIsOneAcrossClients(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.web,
+		visit("visitor-1", "2026-11-01T10:00:00Z",
+			"https://shop.test/?utm_source=newsletter&utm_medium=email&utm_campaign=launch", ""),
+		visit("visitor-1", "2026-11-03T10:00:00Z", "https://shop.test/pricing", "https://www.google.com/"),
+		visit("visitor-2", "2026-11-02T10:00:00Z", "https://shop.test/", "https://news.ycombinator.com/item?id=1"),
+	)
+	s.events(s.app,
+		object{"name": "app_opened", "install": "install-1", "time": "2026-11-04T10:00:00Z"},
+		object{"name": "app_opened", "install": "install-9", "time": "2026-11-04T11:00:00Z"},
+	)
+	expectJSON(t, "before anyone signs in, nothing joins the visit to the install", s.funnel(november), "[2,0,0,0]")
+
+	s.events(s.backend,
+		// The sign-in page is where the cookie and the install are seen together.
+		object{
+			"name": "signed_up", "visitor": "visitor-1", "install": "install-1", "account": "a1",
+			"email": "Ann@Example.com", "time": "2026-11-05T10:00:00Z",
+		},
+		// The payment only knows the email.
+		object{
+			"id": "in_1", "name": "paid", "email": "ann@example.com ", "amount": 900, "currency": "usd",
+			"time": "2026-11-06T10:00:00Z",
+		},
+	)
+	expectJSON(t, "the whole funnel", s.funnel(november), "[2,1,1,1]")
+
+	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	expect(t, "everyone who opened the app, joined or not", steps[1].Everyone, 2)
+
+	rows := read[attribution](s.owner, "/api/projects/shop/attribution?by=channel&"+november).Rows
+	expectJSON(t, "the first visit gets the credit", rows,
+		`[{"Origin":"email","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]},`+
+			`{"Origin":"social","People":[1,0,0,0],"Revenue":[]}]`)
+
+	again := s.send(s.backend, "/v1/events", object{"events": []object{{
+		"id": "in_1", "name": "paid", "email": "ann@example.com", "amount": 900, "currency": "usd",
+	}}})
+	expect(t, "a repeated payment", string(again.body), `{"accepted":0,"duplicate":1,"dropped":0}`+"\n")
+}
+
+// Steps count in order and within the window.
+func TestFunnelKeepsOrderAndWindow(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	for i, times := range [][4]string{
+		{"2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"},
+		// Signed up before opening the app.
+		{"2026-11-03", "2026-11-05", "2026-11-04", "2026-11-06"},
+		// Paid after the 30 days.
+		{"2026-11-01", "2026-11-02", "2026-11-03", "2026-12-15"},
+		// Entered after the range.
+		{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"},
+	} {
+		account := fmt.Sprintf("a%d", i)
+		now := "T10:00:00Z"
+		if times[3] > "2026-11-30" {
+			// The server refuses the future, so the past stands in for it.
+			for j := range times {
+				times[j] = "2025" + times[j][4:]
+			}
+		}
+		s.events(s.backend,
+			object{"name": "page_viewed", "account": account, "time": times[0] + now},
+			object{"name": "signed_up", "account": account, "time": times[2] + now},
+			object{"name": "paid", "account": account, "time": times[3] + now},
+		)
+		s.events(s.backend,
+			object{"name": "page_viewed", "account": account, "install": "i-" + account, "time": times[0] + now})
+		if times[0] > "2026" {
+			s.events(s.app, object{"name": "app_opened", "install": "i-" + account, "time": times[1] + now})
+		}
+	}
+	expectJSON(t, "in order", s.funnel("from=2026-11-01&to=2026-11-30"), "[2,2,1,1]")
+	expectJSON(t, "outside the range and window", s.funnel("from=2025-11-01&to=2025-11-30"), "[1,0,0,0]")
+}
+
+// Two accounts on one phone stay two people, and the phone follows the last one.
+func TestSharedPhoneIsTwoPeople(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.backend,
+		object{"name": "signed_up", "account": "a1", "install": "phone", "time": "2026-11-01T10:00:00Z"},
+		object{"name": "signed_up", "account": "a2", "install": "phone", "time": "2026-11-02T10:00:00Z"},
+	)
+	s.events(s.app, object{"name": "played", "install": "phone", "time": "2026-11-03T10:00:00Z"})
+	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	expect(t, "people who signed up", steps[2].Everyone, 2)
+
+	first := s.person("a1")
+	second := s.person("a2")
+	expect(t, "what the first one did", len(first.Events), 1)
+	expect(t, "what the second one did, with the phone", len(second.Events), 2)
+}
+
+type person struct {
+	ID     string
+	Events []struct{ Name string }
+}
+
+func (s *shop) person(query string) person {
+	s.t.Helper()
+	got := s.owner.post("/api/projects/shop/people/find", object{"query": query})
+	if got.status != http.StatusOK {
+		s.t.Fatalf("find %q: %d %s", query, got.status, got.body)
+	}
+	found := parse[struct{ Person string }](s.t, got.body)
+	return read[person](s.owner, "/api/projects/shop/people/"+found.Person)
+}
+
+// The most telling sign of where a visit came from wins.
+func TestChannels(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	for i, each := range []struct{ page, referrer, channel string }{
+		{"https://shop.test/", "", "direct"},
+		{"https://shop.test/", "https://www.google.co.uk/", "search"},
+		{"https://shop.test/?gclid=1", "https://www.google.com/", "paid search"},
+		{"https://shop.test/?utm_source=facebook&utm_medium=cpc", "", "paid social"},
+		{"https://shop.test/", "https://m.youtube.com/watch?v=1", "video"},
+		{"https://shop.test/", "https://chatgpt.com/", "ai"},
+		{"https://shop.test/", "https://gemini.google.com/app", "ai"},
+		{"https://shop.test/", "https://mail.google.com/", "email"},
+		{"https://shop.test/?utm_source=partner", "", "campaign"},
+		{"https://shop.test/", "https://blog.example.org/post", "referral"},
+	} {
+		s.events(s.web, visit(fmt.Sprintf("v%d", i), "2026-11-01T10:00:00Z", each.page, each.referrer))
+	}
+	// Coming back from Google's sign-in, or from another page of the site, is not where anyone came from.
+	s.events(s.web,
+		visit("v0", "2026-10-31T10:00:00Z", "https://shop.test/", "https://accounts.google.com/"),
+		visit("v0", "2026-10-31T11:00:00Z", "https://shop.test/pricing", "https://www.shop.test/"),
+	)
+	got := map[string]int{}
+	for _, row := range read[attribution](s.owner, "/api/projects/shop/attribution?by=channel&"+november).Rows {
+		got[row.Origin] = row.People[0]
+	}
+	expectJSON(t, "channels", got, `{"ai":2,"campaign":1,"direct":1,"email":1,"paid search":1,"paid social":1,`+
+		`"referral":1,"search":1,"video":1}`)
+}
+
+// A person on two devices is one active person, in every window.
+func TestActivePeopleCountOnce(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.backend,
+		object{"name": "signed_in", "account": "a1", "install": "i1", "visitor": "v1", "time": "2026-10-01T10:00:00Z"})
+	s.events(s.app,
+		object{"name": "played", "install": "i1", "time": "2026-11-10T10:00:00Z"},
+		object{"name": "played", "install": "i2", "time": "2026-11-10T11:00:00Z"},
+		object{"name": "played", "install": "i2", "time": "2026-11-14T11:00:00Z"},
+		// Opening the app is not using it.
+		object{"name": "app_opened", "install": "i3", "time": "2026-11-10T11:00:00Z"},
+	)
+	s.events(s.web, object{"name": "played", "visitor": "v1", "time": "2026-11-10T12:00:00Z"})
+
+	type report struct {
+		Days []struct {
+			Day           string
+			DAU, WAU, MAU int
+		}
+		Surfaces []struct {
+			Source string
+			DAU    int
+		}
+	}
+	days := map[string]string{}
+	for _, each := range read[report](s.owner, "/api/projects/shop/active?from=2026-11-09&to=2026-11-30").Days {
+		days[each.Day] = fmt.Sprint(each.DAU, each.WAU, each.MAU)
+	}
+	expectJSON(t, "days", []string{
+		days["2026-11-09"], days["2026-11-10"], days["2026-11-11"], days["2026-11-14"], days["2026-11-16"],
+		days["2026-11-17"], days["2026-11-20"], days["2026-11-21"], days["2026-11-30"],
+	}, `["0 0 0","2 2 2","0 2 2","1 2 2","0 2 2","0 1 2","0 1 2","0 0 2","0 0 2"]`)
+
+	surfaces := read[report](s.owner, "/api/projects/shop/active?from=2026-11-10&to=2026-11-10").Surfaces
+	expectJSON(t, "surfaces overlap", surfaces, `[{"Source":"app","DAU":2},{"Source":"web","DAU":1}]`)
+
+	type cohort struct {
+		Week   string
+		People int
+	}
+	cohorts := read[[]cohort](s.owner, "/api/projects/shop/retention?weeks=52")
+	expectJSON(t, "cohorts", cohorts, `[{"Week":"2026-11-09","People":2}]`)
+}
+
+// What an installed app can send is what anyone can send.
+func TestPublicClientIsNotTrusted(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	for what, event := range map[string]object{
+		"an event that is not allowed": {"id": "1", "name": "paid", "install": "i1"},
+		"an account":                   {"id": "1", "name": "played", "install": "i1", "account": "a1"},
+		"an email":                     {"id": "1", "name": "played", "install": "i1", "email": "ann@example.com"},
+		"a visitor":                    {"id": "1", "name": "played", "install": "i1", "visitor": "v1"},
+		"money":                        {"id": "1", "name": "played", "install": "i1", "amount": 1, "currency": "usd"},
+		"nobody":                       {"id": "1", "name": "played"},
+		"a list":                       {"id": "1", "name": "played", "install": "i1", "properties": object{"a": []int{1}}},
+	} {
+		got := s.send(s.app, "/v1/events", object{"events": []object{event}})
+		expect(t, what, got.status, http.StatusBadRequest)
+	}
+	got := s.send(s.app, "/v1/forget", object{"account": "a1"})
+	expect(t, "forgetting an account", got.status, http.StatusBadRequest)
+	got = s.send(credentials{s.app.ID, s.web.Secret}, "/v1/events", object{"events": []object{}})
+	expect(t, "another client's secret", got.status, http.StatusUnauthorized)
+
+	late := object{"id": "late", "name": "played", "install": "i1", "time": "2031-01-01T00:00:00Z"}
+	got = s.send(s.app, "/v1/events", object{"events": []object{late}})
+	expect(t, "a phone with a wrong clock", string(got.body), `{"accepted":0,"duplicate":0,"dropped":1}`+"\n")
+	crawler := visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/", "")
+	crawler["id"], crawler["user_agent"] = "crawler", "Mozilla/5.0 (compatible; Googlebot/2.1)"
+	got = s.send(s.web, "/v1/events", object{"events": []object{crawler}})
+	expect(t, "a crawler", string(got.body), `{"accepted":0,"duplicate":0,"dropped":1}`+"\n")
+
+	var last answer
+	for range 100 {
+		last = s.send(s.app, "/v1/events", object{"events": []object{}})
+	}
+	expect(t, "a flood", last.status, http.StatusTooManyRequests)
+}
+
+func TestForget(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.web, visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/", ""))
+	s.events(s.app, object{"name": "app_opened", "install": "i1", "time": "2026-11-02T10:00:00Z"})
+	s.events(s.backend,
+		object{
+			"name": "signed_up", "visitor": "v1", "install": "i1", "account": "a1", "email": "ann@example.com",
+			"time": "2026-11-03T10:00:00Z",
+		},
+		object{"name": "signed_up", "account": "a2", "time": "2026-11-03T10:00:00Z"},
+	)
+
+	got := s.send(s.app, "/v1/forget", object{"install": "i1"})
+	expect(t, "an app turned off", got.status, http.StatusOK)
+	expectJSON(t, "its own events are gone, the visit and the sign-up are not", s.person("a1").Events,
+		`[{"Name":"signed_up"},{"Name":"page_viewed"}]`)
+
+	got = s.send(s.backend, "/v1/forget", object{"account": "a1"})
+	expect(t, "a deleted account", got.status, http.StatusOK)
+	for _, query := range []string{"a1", "ann@example.com", "v1", "i1"} {
+		got := s.owner.post("/api/projects/shop/people/find", object{"query": query})
+		expect(t, "finding "+query, got.status, http.StatusNotFound)
+	}
+	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	expect(t, "who signed up", steps[2].Everyone, 1)
+	expect(t, "who visited", steps[0].Everyone, 0)
+}
+
+// The team's own activity can be taken out of the reports.
+func TestHiddenPeople(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.backend, object{"name": "signed_up", "account": "a1", "time": "2026-11-03T10:00:00Z"})
+	one := s.person("a1")
+	got := s.owner.post("/api/projects/shop/people/"+one.ID+"/hide", object{"hidden": true})
+	expect(t, "hide", got.status, http.StatusOK)
+	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	expect(t, "who signed up", steps[2].Everyone, 0)
+	expect(t, "their own page", len(s.person("a1").Events), 1)
+}
+
+// An accepted event survives the process being killed.
+func TestAcceptedEventsSurviveAKill(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.backend, object{"name": "signed_up", "account": "a1", "time": "2026-11-03T10:00:00Z"})
+	s.stop(syscall.SIGKILL)
+	s.start()
+	expect(t, "events", len(s.person("a1").Events), 1)
+	s.events(s.backend, object{"name": "paid", "account": "a1", "amount": 900, "currency": "usd"})
+	expect(t, "events after", len(s.person("a1").Events), 2)
+}

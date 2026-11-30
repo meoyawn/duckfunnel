@@ -1,0 +1,8 @@
+.cache/
+.moon/cache/
+node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.duckdb
+*.sqlite
+*.test

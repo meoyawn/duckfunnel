@@ -1,0 +1,69 @@
+toolchains:
+  default: system
+fileGroups:
+  go:
+    - go.mod
+    - go.sum
+    - '**/*.go'
+    - '**/*.sql'
+  web:
+    - web/index.html
+    - web/package.json
+    - web/aube-lock.yaml
+    - web/tsconfig.json
+    - web/vite.config.ts
+    - web/src/**/*
+    - web/public/**/*
+tasks:
+  web-install:
+    inputs: [web/package.json, web/aube-lock.yaml]
+    script: |-
+      set -euo pipefail
+      cd web && aube install --frozen-lockfile
+  web:
+    description: Build the dashboard that the binary embeds.
+    deps: [~:web-install]
+    inputs: ['@group(web)']
+    outputs: [web/dist/index.html, web/dist/assets]
+    script: |-
+      set -euo pipefail
+      cd web && aube run build && touch dist/.gitkeep
+    options:
+      cache: true
+  web-check:
+    deps: [~:web-install]
+    inputs: ['@group(web)']
+    script: |-
+      set -euo pipefail
+      cd web && aube run check
+    options:
+      cache: true
+  lint:
+    deps: [~:web]
+    inputs: ['@group(go)', .golangci.yaml]
+    script: |-
+      set -euo pipefail
+      golangci-lint fmt
+      golangci-lint run ./...
+    options:
+      cache: true
+  e2e:
+    description: Drive the real binary over HTTP.
+    deps: [~:web]
+    inputs: ['@group(go)', '@group(web)']
+    script: |-
+      set -euo pipefail
+      go test -count=1 -timeout=5m ./e2e
+    options:
+      cache: true
+  build:
+    deps: [~:web]
+    inputs: ['@group(go)', '@group(web)']
+    script: |-
+      set -euo pipefail
+      go build -trimpath -ldflags="-s -w" -o .cache/duckfunnel ./cmd/duckfunnel
+  check:
+    deps: [~:lint, ~:web-check, ~:e2e]
+    inputs: []
+    options:
+      runInCI: false

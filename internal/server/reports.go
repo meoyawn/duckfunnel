@@ -1,0 +1,289 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"github.com/meoyawn/duckfunnel/internal/control"
+	"github.com/meoyawn/duckfunnel/internal/domain"
+	"github.com/meoyawn/duckfunnel/internal/warehouse"
+	"golang.org/x/sync/errgroup"
+)
+
+const (
+	defaultDays  = 30
+	defaultWeeks = 12
+	maxWeeks     = 52
+	recentEvents = 100
+	dateLayout   = "2006-01-02"
+)
+
+func (s *Server) routeReports(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/projects/{project}/overview", s.handle(s.readOverview))
+	mux.HandleFunc("GET /api/projects/{project}/funnel", s.handle(s.readFunnel))
+	mux.HandleFunc("GET /api/projects/{project}/attribution", s.handle(s.readAttribution))
+	mux.HandleFunc("GET /api/projects/{project}/active", s.handle(s.readActive))
+	mux.HandleFunc("GET /api/projects/{project}/retention", s.handle(s.readRetention))
+	mux.HandleFunc("GET /api/projects/{project}/events", s.handle(s.readEvents))
+	mux.HandleFunc("GET /api/projects/{project}/recent", s.handle(s.readRecent))
+}
+
+// requestRange is the range a request asks for; the last 30 days when it does not say.
+func requestRange(r *http.Request) (warehouse.Range, error) {
+	return namedRange(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+}
+
+func namedRange(from, to string) (warehouse.Range, error) {
+	if from == "" && to == "" {
+		return warehouse.LastDays(defaultDays), nil
+	}
+	found, err := warehouse.NewRange(from, to)
+	if err != nil {
+		return found, refuse(http.StatusBadRequest, "%v", err)
+	}
+	return found, nil
+}
+
+func weeks(text string) (int, error) {
+	if text == "" {
+		return defaultWeeks, nil
+	}
+	count, err := strconv.Atoi(text)
+	if err != nil || count < 1 || count > maxWeeks {
+		return 0, refuse(http.StatusBadRequest, "weeks %q must be 1 to %d", cut(text, maxName), maxWeeks)
+	}
+	return count, nil
+}
+
+type count struct {
+	Now    int64 `json:"now"`
+	Before int64 `json:"before"`
+}
+
+type overview struct {
+	From     string                   `json:"from"`
+	To       string                   `json:"to"`
+	Visitors count                    `json:"visitors"`
+	Daily    []warehouse.Daily        `json:"dailyVisitors"`
+	Active   *warehouse.ActiveDay     `json:"active"`
+	Before   *warehouse.ActiveDay     `json:"activeBefore"`
+	Surfaces []warehouse.SourceActive `json:"surfaces"`
+	Revenue  []warehouse.Money        `json:"revenue"`
+	Earlier  []warehouse.Money        `json:"revenueBefore"`
+	Funnel   *funnelReport            `json:"funnel"`
+}
+
+type funnelReport struct {
+	ID         string                 `json:"id"`
+	Name       string                 `json:"name"`
+	WindowDays int                    `json:"windowDays"`
+	Steps      []warehouse.FunnelStep `json:"steps"`
+}
+
+func makeOverview(
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, r warehouse.Range,
+) (*overview, error) {
+	answer := &overview{From: r.From.Format(dateLayout), To: r.To.Format(dateLayout)}
+	config, before := project.Config, r.Previous()
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) {
+		answer.Visitors.Now, err = open.Totals(ctx, config.VisitEvents, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Visitors.Before, err = open.Totals(ctx, config.VisitEvents, before)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Daily, err = open.DailyPeople(ctx, config.VisitEvents, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Active, err = activeOn(ctx, open, config, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Before, err = activeOn(ctx, open, config, before)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Surfaces, err = open.ActiveBySource(ctx, config.ActiveEvents, r.To)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Revenue, err = open.Revenue(ctx, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Earlier, err = open.Revenue(ctx, before)
+		return err
+	})
+	group.Go(func() (err error) {
+		if len(config.Funnels) > 0 {
+			answer.Funnel, err = makeFunnel(ctx, open, config.Funnels[0], r)
+		}
+		return err
+	})
+	return answer, group.Wait()
+}
+
+// activeOn is the last day of a range.
+func activeOn(
+	ctx context.Context, open *warehouse.Warehouse, config domain.Config, r warehouse.Range,
+) (*warehouse.ActiveDay, error) {
+	days, err := open.Active(ctx, config.ActiveEvents, "", warehouse.Range{From: r.To, To: r.To})
+	if err != nil || len(days) == 0 {
+		return nil, err
+	}
+	return &days[0], nil
+}
+
+func makeFunnel(
+	ctx context.Context, open *warehouse.Warehouse, funnel domain.Funnel, r warehouse.Range,
+) (*funnelReport, error) {
+	steps, err := open.Funnel(ctx, funnel, r)
+	if err != nil {
+		return nil, err
+	}
+	return &funnelReport{funnel.ID, funnel.Name, funnel.WindowDays, steps}, nil
+}
+
+func (s *Server) readOverview(_ http.ResponseWriter, r *http.Request) (any, error) {
+	membership, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := requestRange(r)
+	if err != nil {
+		return nil, err
+	}
+	return makeOverview(r.Context(), &membership.Project, open, asked)
+}
+
+func (s *Server) readFunnel(_ http.ResponseWriter, r *http.Request) (any, error) {
+	membership, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := requestRange(r)
+	if err != nil {
+		return nil, err
+	}
+	funnel, err := membership.Project.Config.Funnel(r.URL.Query().Get("funnel"))
+	if err != nil {
+		return nil, refuse(http.StatusNotFound, "%v", err)
+	}
+	return makeFunnel(r.Context(), open, funnel, asked)
+}
+
+type attributionReport struct {
+	Funnel string                     `json:"funnel"`
+	By     string                     `json:"by"`
+	Steps  []string                   `json:"steps"`
+	Rows   []warehouse.AttributionRow `json:"rows"`
+}
+
+func makeAttribution(
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, funnelID, by string, r warehouse.Range,
+) (*attributionReport, error) {
+	funnel, err := project.Config.Funnel(funnelID)
+	if err != nil {
+		return nil, refuse(http.StatusNotFound, "%v", err)
+	}
+	breakdown, err := warehouse.NewBreakdownFromValue(by)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
+	if by == "" {
+		breakdown = warehouse.BreakdownChannel()
+	}
+	rows, err := open.Attribution(ctx, funnel, breakdown, r)
+	if err != nil {
+		return nil, err
+	}
+	answer := &attributionReport{Funnel: funnel.ID, By: breakdown.String(), Rows: rows}
+	for _, step := range funnel.Steps {
+		answer.Steps = append(answer.Steps, step.Label)
+	}
+	return answer, nil
+}
+
+func (s *Server) readAttribution(_ http.ResponseWriter, r *http.Request) (any, error) {
+	membership, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := requestRange(r)
+	if err != nil {
+		return nil, err
+	}
+	query := r.URL.Query()
+	return makeAttribution(r.Context(), &membership.Project, open, query.Get("funnel"), query.Get("by"), asked)
+}
+
+type activeReport struct {
+	Events   []string                 `json:"events"`
+	Days     []warehouse.ActiveDay    `json:"days"`
+	Surfaces []warehouse.SourceActive `json:"surfaces"`
+}
+
+func makeActive(
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, source string, r warehouse.Range,
+) (*activeReport, error) {
+	answer := &activeReport{Events: project.Config.ActiveEvents}
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) {
+		answer.Days, err = open.Active(ctx, answer.Events, source, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Surfaces, err = open.ActiveBySource(ctx, answer.Events, r.To)
+		return err
+	})
+	return answer, group.Wait()
+}
+
+func (s *Server) readActive(_ http.ResponseWriter, r *http.Request) (any, error) {
+	membership, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := requestRange(r)
+	if err != nil {
+		return nil, err
+	}
+	return makeActive(r.Context(), &membership.Project, open, r.URL.Query().Get("source"), asked)
+}
+
+func (s *Server) readRetention(_ http.ResponseWriter, r *http.Request) (any, error) {
+	membership, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := weeks(r.URL.Query().Get("weeks"))
+	if err != nil {
+		return nil, err
+	}
+	return open.Retention(r.Context(), membership.Project.Config.ActiveEvents, asked)
+}
+
+func (s *Server) readEvents(_ http.ResponseWriter, r *http.Request) (any, error) {
+	_, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := requestRange(r)
+	if err != nil {
+		return nil, err
+	}
+	return open.Events(r.Context(), asked)
+}
+
+func (s *Server) readRecent(_ http.ResponseWriter, r *http.Request) (any, error) {
+	_, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	return open.Recent(r.Context(), recentEvents)
+}
