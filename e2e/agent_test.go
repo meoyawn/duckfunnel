@@ -163,7 +163,7 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 	}
 	slices.Sort(names)
 	expectJSON(t, "tools", names,
-		`["active","attribution","events","funnel","overview","projects","query","retention"]`)
+		`["active","attribution","events","funnel","online","overview","projects","query","retention"]`)
 	for _, tool := range names {
 		arguments := object{}
 		if tool == "query" {

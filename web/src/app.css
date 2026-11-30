@@ -17,6 +17,9 @@
   --depth: 0.75;
   --series-2: #6250d6;
   --series-3: #eb6834;
+  --series-4: #2a78d6;
+  --series-5: #e87ba4;
+  --series-6: #eda100;
   --shadow: 0 4px 16px rgb(22 32 28 / 14%);
   --radius: 8px;
   accent-color: var(--accent);
@@ -45,6 +48,9 @@
     --depth: 0.6;
     --series-2: #9085e9;
     --series-3: #d95926;
+    --series-4: #3987e5;
+    --series-5: #d55181;
+    --series-6: #c98500;
     --shadow: 0 4px 16px rgb(0 0 0 / 50%);
   }
 }
@@ -400,6 +406,9 @@ input::placeholder {
 }
 
 .filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
   margin-bottom: 20px;
 }
 
@@ -551,6 +560,20 @@ td .row {
   letter-spacing: -0.02em;
 }
 
+.figures .systems {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+
+.figures.online {
+  margin-bottom: 16px;
+}
+
 .change {
   color: var(--secondary);
   font-size: 13px;
@@ -617,6 +640,20 @@ thead th {
 
 tbody th {
   font-weight: 550;
+}
+
+tfoot th {
+  font-weight: 650;
+}
+
+/* An operating system of the surface above it. */
+.system th {
+  padding-left: 16px;
+  font-weight: 450;
+}
+
+.system td {
+  color: var(--secondary);
 }
 
 .n {

@@ -43,6 +43,7 @@ var (
 
 func (s *Server) routeIngest(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/events", s.asClient(s.takeEvents))
+	mux.HandleFunc("POST /v1/online", s.asClient(s.sayOnline))
 	mux.HandleFunc("POST /v1/forget", s.asClient(s.forget))
 }
 
@@ -51,6 +52,7 @@ type sender struct {
 	client    *control.Client
 	project   *control.Project
 	warehouse *warehouse.Warehouse
+	presence  *presence
 }
 
 type clientHandler func(w http.ResponseWriter, r *http.Request, from sender) error
@@ -92,7 +94,7 @@ func (s *Server) sender(r *http.Request) (sender, error) {
 			return sender{}, err
 		}
 	}
-	return sender{client, open.project, open.warehouse}, nil
+	return sender{client, open.project, open.warehouse, open.presence}, nil
 }
 
 // authenticate finds the client in memory: its ID says which project to look in. Only an ID or a secret that is not
@@ -197,14 +199,22 @@ func (f sender) event(sent openapi.NewEvent, now time.Time) (*warehouse.Event, e
 		}
 	}
 	if address := given(sent.Url); address != "" {
-		page, err := url.Parse(address)
-		if err != nil || page.Host == "" {
-			return nil, fmt.Errorf("url %q is not a whole URL", cut(address, maxPath))
+		page, err := wholeURL(address)
+		if err != nil {
+			return nil, err
 		}
 		event.Path, event.Touch = visit(page, given(sent.Referrer))
 	}
 	event.Properties, err = properties(given(sent.Properties))
 	return event, err
+}
+
+func wholeURL(address string) (*url.URL, error) {
+	page, err := url.Parse(address)
+	if err != nil || page.Host == "" {
+		return nil, fmt.Errorf("url %q is not a whole URL", cut(address, maxPath))
+	}
+	return page, nil
 }
 
 // given is what was sent, or nothing.
@@ -256,18 +266,25 @@ func (f sender) allowedPublic(sent openapi.NewEvent) error {
 }
 
 func allowedDetails(sent openapi.NewEvent) error {
-	country, system, currency := given(sent.Country), string(given(sent.Os)), given(sent.Currency)
-	if country != "" && !countryCode.MatchString(country) {
-		return fmt.Errorf("country %q must be two capital letters", cut(country, maxVersion))
+	if err := allowedPlace(given(sent.Country), string(given(sent.Os))); err != nil {
+		return err
 	}
-	if system != "" && !slices.Contains(systems, system) {
-		return fmt.Errorf("os %q is not one of %s", cut(system, maxVersion), strings.Join(systems, ", "))
-	}
+	currency := given(sent.Currency)
 	if sent.Amount != nil && !currencyCode.MatchString(currency) {
 		return fmt.Errorf("currency %q must be three small letters when there is an amount", cut(currency, maxVersion))
 	}
 	if sent.Amount == nil && currency != "" {
 		return fmt.Errorf("currency %q has no amount", cut(currency, maxVersion))
+	}
+	return nil
+}
+
+func allowedPlace(country, system string) error {
+	if country != "" && !countryCode.MatchString(country) {
+		return fmt.Errorf("country %q must be two capital letters", cut(country, maxVersion))
+	}
+	if system != "" && !slices.Contains(systems, system) {
+		return fmt.Errorf("os %q is not one of %s", cut(system, maxVersion), strings.Join(systems, ", "))
 	}
 	return nil
 }
@@ -331,12 +348,14 @@ func (s *Server) forget(w http.ResponseWriter, r *http.Request, from sender) err
 		if given(body.Install) == "" || given(body.Account) != "" || given(body.Email) != "" || given(body.Visitor) != "" {
 			return refuse(http.StatusBadRequest, "install: a public client may only forget an install")
 		}
+		from.presence.leave(warehouse.Alias{Kind: domain.AliasInstall(), Value: *body.Install}, from.client.Name)
 		err = from.warehouse.ForgetInstall(r.Context(), from.client.Name, *body.Install)
 	} else {
 		var alias warehouse.Alias
 		if alias, err = from.alias(body); err != nil {
 			return err
 		}
+		from.presence.leave(alias, "")
 		err = from.warehouse.Forget(r.Context(), alias)
 	}
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 type tenant struct {
 	id        string
 	warehouse *warehouse.Warehouse
+	presence  *presence
 
 	mu      sync.Mutex
 	project *control.Project
@@ -38,7 +39,7 @@ func (s *Server) tenant(ctx context.Context, projectID string) (*tenant, error) 
 	if err != nil {
 		return nil, err
 	}
-	open := &tenant{id: project.ID, project: project}
+	open := &tenant{id: project.ID, project: project, presence: newPresence()}
 	if err := s.load(ctx, open); err != nil {
 		return nil, err
 	}

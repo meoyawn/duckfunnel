@@ -85,7 +85,7 @@ func TestPersonIsOneAcrossClients(t *testing.T) {
 		visit("visitor-2", "2026-11-02T10:00:00Z", "https://shop.test/", "https://news.ycombinator.com/item?id=1"),
 	)
 	s.events(s.app,
-		object{"name": "app_opened", "install": "install-1", "time": "2026-11-04T10:00:00Z"},
+		object{"name": "app_opened", "install": "install-1", "os": "ios", "time": "2026-11-04T10:00:00Z"},
 		object{"name": "app_opened", "install": "install-9", "time": "2026-11-04T11:00:00Z"},
 	)
 	expectJSON(t, "before anyone signs in, nothing joins the visit to the install", s.funnel(november), "[2,0,0,0]")
@@ -111,6 +111,11 @@ func TestPersonIsOneAcrossClients(t *testing.T) {
 	expectJSON(t, "the first visit gets the credit", rows,
 		`[{"Origin":"email","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]},`+
 			`{"Origin":"social","People":[1,0,0,0],"Revenue":[]}]`)
+
+	rows = read[attribution](s.owner, "/api/projects/shop/attribution?by=os&"+november).Rows
+	expectJSON(t, "by the system they have the app on", rows,
+		`[{"Origin":"","People":[1,0,0,0],"Revenue":[]},`+
+			`{"Origin":"ios","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]}]`)
 
 	again := s.send(s.backend, "/v1/events", object{"events": []object{{
 		"id": "in_1", "name": "paid", "email": "ann@example.com", "amount": 900, "currency": "usd",
@@ -226,26 +231,16 @@ func TestActivePeopleCountOnce(t *testing.T) {
 	s.events(s.backend,
 		object{"name": "signed_in", "account": "a1", "install": "i1", "visitor": "v1", "time": "2026-10-01T10:00:00Z"})
 	s.events(s.app,
-		object{"name": "played", "install": "i1", "time": "2026-11-10T10:00:00Z"},
-		object{"name": "played", "install": "i2", "time": "2026-11-10T11:00:00Z"},
-		object{"name": "played", "install": "i2", "time": "2026-11-14T11:00:00Z"},
+		object{"name": "played", "install": "i1", "os": "ios", "time": "2026-11-10T10:00:00Z"},
+		object{"name": "played", "install": "i2", "os": "macos", "time": "2026-11-10T11:00:00Z"},
+		object{"name": "played", "install": "i2", "os": "macos", "time": "2026-11-14T11:00:00Z"},
 		// Opening the app is not using it.
 		object{"name": "app_opened", "install": "i3", "time": "2026-11-10T11:00:00Z"},
 	)
 	s.events(s.web, object{"name": "played", "visitor": "v1", "time": "2026-11-10T12:00:00Z"})
 
-	type report struct {
-		Days []struct {
-			Day           string
-			DAU, WAU, MAU int
-		}
-		Surfaces []struct {
-			Source string
-			DAU    int
-		}
-	}
 	days := map[string]string{}
-	for _, each := range read[report](s.owner, "/api/projects/shop/active?from=2026-11-09&to=2026-11-30").Days {
+	for _, each := range s.active("from=2026-11-09&to=2026-11-30").Parts[0].Days {
 		days[each.Day] = fmt.Sprint(each.DAU, each.WAU, each.MAU)
 	}
 	expectJSON(t, "days", []string{
@@ -253,8 +248,65 @@ func TestActivePeopleCountOnce(t *testing.T) {
 		days["2026-11-17"], days["2026-11-20"], days["2026-11-21"], days["2026-11-30"],
 	}, `["0 0 0","2 2 2","0 2 2","1 2 2","0 2 2","0 1 2","0 1 2","0 0 2","0 0 2"]`)
 
-	surfaces := read[report](s.owner, "/api/projects/shop/active?from=2026-11-10&to=2026-11-10").Surfaces
-	expectJSON(t, "surfaces overlap", surfaces, `[{"Source":"app","DAU":2},{"Source":"web","DAU":1}]`)
+	surfaces := s.active("from=2026-11-10&to=2026-11-10").Surfaces
+	expectJSON(t, "surfaces overlap", surfaces, `[`+
+		`{"Source":"app","DAU":2,"Systems":[{"OS":"ios","DAU":1},{"OS":"macos","DAU":1}],"Several":{"DAU":0}},`+
+		`{"Source":"web","DAU":1,"Systems":[{"OS":"","DAU":1}],"Several":{"DAU":0}}]`)
+
+	mac := s.active("from=2026-11-14&to=2026-11-14&source=app&os=macos")
+	expectJSON(t, "one system of the app", mac.Parts,
+		`[{"Part":"","Days":[{"Day":"2026-11-14","DAU":1,"WAU":1,"MAU":1}]}]`)
+	expect(t, "nobody's system", len(s.active("from=2026-11-14&to=2026-11-14&os=linux").Parts[0].Days), 1)
+}
+
+// Someone with a phone and a computer is one person in the totals, and is on both systems.
+func TestActivePersonOnTwoSystems(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.events(s.app,
+		object{"name": "played", "install": "phone", "os": "ios", "time": "2026-11-10T10:00:00Z"},
+		object{"name": "played", "install": "computer", "os": "windows", "time": "2026-11-10T11:00:00Z"},
+		object{"name": "played", "install": "other", "os": "ios", "time": "2026-11-10T11:00:00Z"},
+	)
+	expect(t, "before they sign in, there are three", s.active(november).Parts[0].Days[9].DAU, 3)
+
+	s.events(s.backend,
+		object{"name": "signed_in", "account": "a1", "install": "phone", "time": "2026-11-11T10:00:00Z"},
+		object{"name": "signed_in", "account": "a1", "install": "computer", "time": "2026-11-11T10:00:00Z"})
+	got := s.active("from=2026-11-10&to=2026-11-10&split=os")
+	expectJSON(t, "each system counts them", got.Parts, `[`+
+		`{"Part":"ios","Days":[{"Day":"2026-11-10","DAU":2,"WAU":2,"MAU":2}]},`+
+		`{"Part":"windows","Days":[{"Day":"2026-11-10","DAU":1,"WAU":1,"MAU":1}]}]`)
+	expect(t, "the total counts them once", got.Everyone.DAU, 2)
+	expect(t, "how many that is", got.Surfaces[0].Several.DAU, 1)
+
+	wrong := s.owner.get("/api/projects/shop/active?split=person")
+	expect(t, "a split there is not", wrong.status, http.StatusBadRequest)
+}
+
+type active struct {
+	Parts []struct {
+		Part string
+		Days []struct {
+			Day           string
+			DAU, WAU, MAU int
+		}
+	}
+	Everyone struct{ DAU int }
+	Surfaces []struct {
+		Source  string
+		DAU     int
+		Systems []struct {
+			OS  string
+			DAU int
+		}
+		Several struct{ DAU int }
+	}
+}
+
+func (s *shop) active(query string) active {
+	s.t.Helper()
+	return read[active](s.owner, "/api/projects/shop/active?"+query)
 }
 
 // Someone belongs to the week they were first active in, whatever they did before that.

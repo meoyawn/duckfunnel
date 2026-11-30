@@ -62,3 +62,21 @@ export function duration(seconds: number | null) {
 
 export const plural = (count: number, one: string) =>
   `${exact(count)} ${one}${count === 1 ? "" : "s"}`
+
+const SYSTEMS: Record<string, string> = {
+  ios: "iOS",
+  android: "Android",
+  macos: "macOS",
+  windows: "Windows",
+  linux: "Linux",
+  chromeos: "ChromeOS",
+}
+
+/** An operating system by the name people know it by. */
+export const systemName = (os: string) => SYSTEMS[os] ?? (os || "unknown")
+
+/** Minutes ago, for something that is going on. */
+export function ago(time: string) {
+  const minutes = Math.floor((Date.now() - new Date(time).getTime()) / 60_000)
+  return minutes < 1 ? "just now" : `${exact(minutes)} min`
+}

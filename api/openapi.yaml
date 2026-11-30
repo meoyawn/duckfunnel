@@ -44,6 +44,26 @@ paths:
                 $ref: "#/components/schemas/Stored"
         default:
           $ref: "#/components/responses/Refused"
+  /v1/online:
+    post:
+      operationId: sayOnline
+      summary: Say who is here now
+      description: >-
+        Send it once a minute while someone has the product in front of them.
+        They count as online until two and a half minutes after the last one.
+        It is kept in memory, and never becomes an event. A lost one does not
+        matter: do not send it again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Online"
+      responses:
+        "204":
+          description: They are online.
+        default:
+          $ref: "#/components/responses/Refused"
   /v1/forget:
     post:
       operationId: forget
@@ -173,6 +193,32 @@ components:
           type: integer
           format: int64
           description: Page views of bots, and an app's events whose clock is far off.
+    Online:
+      type: object
+      description: >-
+        Someone who is here. At least one of `visitor`, `install` and `account`
+        says who; a public client says `install`.
+      properties:
+        visitor:
+          type: string
+          maxLength: 200
+        install:
+          type: string
+          maxLength: 200
+        account:
+          type: string
+          maxLength: 200
+        url:
+          type: string
+          description: The page they have open. Only its path is kept.
+        user_agent:
+          type: string
+          description: Read for the system; bots are not online.
+        country:
+          type: string
+          pattern: "^[A-Z]{2}$"
+        os:
+          $ref: "#/components/schemas/System"
     Forget:
       type: object
       description: Exactly one of them.

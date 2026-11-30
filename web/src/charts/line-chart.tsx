@@ -7,7 +7,7 @@ const HEIGHT = 260
 const TOP = 12
 const BOTTOM = 26
 const LEFT = 44
-const LABEL = 92
+const LABEL = 108
 const TICKS = 4
 
 /** The next round number at or above a value, so the axis reads 0, 25, 50 and not 0, 23, 46. */

@@ -80,39 +80,104 @@ type ActiveDay struct {
 	MAU int64  `json:"mau"`
 }
 
-// Active counts active people per day, once each however many devices they use. A source narrows it to a surface.
-func (w *Warehouse) Active(ctx context.Context, events []string, source string, r Range) ([]ActiveDay, error) {
+// Surface is where people use the product. What it leaves out, it does not narrow.
+type Surface struct {
+	Source string
+	OS     string
+}
+
+// Split is what active people can be split by, over time.
+type Split struct{ value string }
+
+// NewSplitFromValue parses a submitted split; nothing does not split.
+func NewSplitFromValue(value string) (Split, error) {
+	switch value {
+	case byNothing, bySource, byOS:
+		return Split{value}, nil
+	default:
+		return Split{}, fmt.Errorf("split %q is not one of source, os", value)
+	}
+}
+
+// column is what an event is in.
+func (s Split) column() string {
+	switch s.value {
+	case bySource:
+		return "source"
+	case byOS:
+		return "coalesce(os, '')"
+	default:
+		return "''"
+	}
+}
+
+// ActivePart is the active people of one part of a split, or everyone of none.
+type ActivePart struct {
+	Part string      `json:"part"`
+	Days []ActiveDay `json:"days"`
+}
+
+// Active counts active people of a surface per day, once each however many devices they use. Split by where they
+// were, someone who was active in two parts is in both, so parts overlap and do not add up to everyone.
+func (w *Warehouse) Active(
+	ctx context.Context, events []string, on Surface, by Split, r Range,
+) ([]ActivePart, error) {
 	list, args := in(events)
+	parts := "SELECT DISTINCT part FROM days"
+	if by.value == byNothing {
+		parts = "SELECT '' AS part"
+	}
 	query := `
 		WITH days AS (
-		  SELECT DISTINCT person, "time"::DATE AS day FROM activity
-		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND "time" >= ? AND "time" < ?
+		  SELECT DISTINCT person, ` + by.column() + ` AS part, "time"::DATE AS day FROM activity
+		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND (? = '' OR os = ?)
+		    AND "time" >= ? AND "time" < ?
 		),
-		gaps AS (SELECT day, lead(day) OVER (PARTITION BY person ORDER BY day) AS again FROM days),
+		parts AS (` + parts + `),
+		gaps AS (SELECT part, day, lead(day) OVER (PARTITION BY person, part ORDER BY day) AS again FROM days),
 		-- Each active day covers the window that starts with it, until the person is active again.
 		deltas AS (
-		  SELECT day, 1 AS d1, 1 AS d7, 1 AS d28 FROM gaps
-		  UNION ALL SELECT day + 1, -1, 0, 0 FROM gaps
-		  UNION ALL SELECT least(day + 7, coalesce(again, day + 7)), 0, -1, 0 FROM gaps
-		  UNION ALL SELECT least(day + 28, coalesce(again, day + 28)), 0, 0, -1 FROM gaps
+		  SELECT part, day, 1 AS d1, 1 AS d7, 1 AS d28 FROM gaps
+		  UNION ALL SELECT part, day + 1, -1, 0, 0 FROM gaps
+		  UNION ALL SELECT part, least(day + 7, coalesce(again, day + 7)), 0, -1, 0 FROM gaps
+		  UNION ALL SELECT part, least(day + 28, coalesce(again, day + 28)), 0, 0, -1 FROM gaps
 		),
 		calendar AS (SELECT unnest(range(?::DATE, ?::DATE, INTERVAL 1 DAY))::DATE AS day),
 		totals AS (
-		  SELECT c.day, coalesce(sum(d.d1), 0) AS d1, coalesce(sum(d.d7), 0) AS d7, coalesce(sum(d.d28), 0) AS d28
-		  FROM calendar AS c LEFT JOIN deltas AS d ON d.day = c.day GROUP BY c.day
+		  SELECT p.part, c.day,
+		    coalesce(sum(d.d1), 0) AS d1, coalesce(sum(d.d7), 0) AS d7, coalesce(sum(d.d28), 0) AS d28
+		  FROM parts AS p CROSS JOIN calendar AS c
+		  LEFT JOIN deltas AS d ON d.day = c.day AND d.part = p.part GROUP BY p.part, c.day
 		)
-		SELECT strftime(day, '%Y-%m-%d'), (sum(d1) OVER w)::BIGINT, (sum(d7) OVER w)::BIGINT, (sum(d28) OVER w)::BIGINT
-		FROM totals WINDOW w AS (ORDER BY day) ORDER BY day`
+		SELECT part, strftime(day, '%Y-%m-%d'),
+		  (sum(d1) OVER w)::BIGINT, (sum(d7) OVER w)::BIGINT, (sum(d28) OVER w)::BIGINT
+		FROM totals WINDOW w AS (PARTITION BY part ORDER BY day) ORDER BY part = '', part, day`
 	start := r.From.Add(-(daysInMonth - 1) * day)
-	args = append(args, source, source, start, r.end(), start.Format(dateFormat), r.end().Format(dateFormat))
-	all, err := collect(ctx, w.db, query, args, func(rows *sql.Rows, each *ActiveDay) error {
-		return rows.Scan(&each.Day, &each.DAU, &each.WAU, &each.MAU)
+	args = append(args, on.Source, on.Source, on.OS, on.OS, start, r.end(),
+		start.Format(dateFormat), r.end().Format(dateFormat))
+	type row struct {
+		part string
+		day  ActiveDay
+	}
+	all, err := collect(ctx, w.db, query, args, func(rows *sql.Rows, each *row) error {
+		return rows.Scan(&each.part, &each.day.Day, &each.day.DAU, &each.day.WAU, &each.day.MAU)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("active people: %w", err)
 	}
-	// The days before the range only fill its windows.
-	return all[min(len(all), daysInMonth-1):], nil
+	found := []ActivePart{}
+	for _, each := range all {
+		if len(found) == 0 || found[len(found)-1].Part != each.part {
+			found = append(found, ActivePart{each.part, []ActiveDay{}})
+		}
+		last := &found[len(found)-1]
+		last.Days = append(last.Days, each.day)
+	}
+	for i := range found {
+		// The days before the range only fill its windows.
+		found[i].Days = found[i].Days[min(len(found[i].Days), daysInMonth-1):]
+	}
+	return found, nil
 }
 
 // SourceActive is a surface's share of the active people. A person on two surfaces is in both.
@@ -121,25 +186,85 @@ type SourceActive struct {
 	DAU    int64  `json:"dau"`
 	WAU    int64  `json:"wau"`
 	MAU    int64  `json:"mau"`
+	// Systems splits the surface by operating system. A person on two systems is in both.
+	Systems []SystemActive `json:"systems"`
+	// Several is how many of the surface's people are on two systems or more, so that the split can be checked.
+	Several SystemActive `json:"several"`
+}
+
+// SystemActive is an operating system's share of a surface.
+type SystemActive struct {
+	OS  string `json:"os"`
+	DAU int64  `json:"dau"`
+	WAU int64  `json:"wau"`
+	MAU int64  `json:"mau"`
 }
 
 // ActiveBySource counts the active people of each surface on one day.
 func (w *Warehouse) ActiveBySource(ctx context.Context, events []string, on time.Time) ([]SourceActive, error) {
+	type row struct {
+		source string
+		whole  bool
+		system SystemActive
+	}
 	list, args := in(events)
 	query := `
-		SELECT source,
-		  count(DISTINCT person) FILTER ("time" >= ?), count(DISTINCT person) FILTER ("time" >= ?), count(DISTINCT person)
+		SELECT source, grouping(os) = 1 AS whole, coalesce(os, ''),
+		  count(DISTINCT person) FILTER ("time" >= ?) AS dau, count(DISTINCT person) FILTER ("time" >= ?) AS wau,
+		  count(DISTINCT person) AS mau
 		FROM activity WHERE "name" IN ` + list + ` AND "time" >= ? AND "time" < ?
-		GROUP BY source ORDER BY 4 DESC, 1`
+		GROUP BY GROUPING SETS ((source), (source, os)) ORDER BY whole DESC, mau DESC, 1, 3`
 	all := append([]any{on, on.Add(-(daysInWeek - 1) * day)}, args...)
 	all = append(all, on.Add(-(daysInMonth-1)*day), on.Add(day))
-	found, err := collect(ctx, w.db, query, all, func(rows *sql.Rows, each *SourceActive) error {
-		return rows.Scan(&each.Source, &each.DAU, &each.WAU, &each.MAU)
+	rows, err := collect(ctx, w.db, query, all, func(rows *sql.Rows, each *row) error {
+		return rows.Scan(&each.source, &each.whole, &each.system.OS, &each.system.DAU, &each.system.WAU, &each.system.MAU)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("active people by source: %w", err)
 	}
-	return found, nil
+	found := []SourceActive{}
+	for _, each := range rows {
+		if each.whole {
+			found = append(found, SourceActive{
+				Source: each.source, DAU: each.system.DAU, WAU: each.system.WAU, MAU: each.system.MAU,
+				Systems: []SystemActive{},
+			})
+			continue
+		}
+		of(found, each.source).Systems = append(of(found, each.source).Systems, each.system)
+	}
+	return found, w.addSeveral(ctx, events, on, found)
+}
+
+func of(all []SourceActive, source string) *SourceActive {
+	return &all[slices.IndexFunc(all, func(each SourceActive) bool { return each.Source == source })]
+}
+
+func (w *Warehouse) addSeveral(ctx context.Context, events []string, on time.Time, into []SourceActive) error {
+	list, args := in(events)
+	query := `
+		SELECT source, count(*) FILTER (d1 > 1), count(*) FILTER (d7 > 1), count(*) FILTER (d28 > 1)
+		FROM (
+		  SELECT source, person, count(DISTINCT os) FILTER ("time" >= ?) AS d1,
+		    count(DISTINCT os) FILTER ("time" >= ?) AS d7, count(DISTINCT os) AS d28
+		  FROM activity WHERE "name" IN ` + list + ` AND "time" >= ? AND "time" < ? GROUP BY source, person
+		) GROUP BY source`
+	all := append([]any{on, on.Add(-(daysInWeek - 1) * day)}, args...)
+	all = append(all, on.Add(-(daysInMonth-1)*day), on.Add(day))
+	type row struct {
+		source  string
+		several SystemActive
+	}
+	rows, err := collect(ctx, w.db, query, all, func(rows *sql.Rows, each *row) error {
+		return rows.Scan(&each.source, &each.several.DAU, &each.several.WAU, &each.several.MAU)
+	})
+	if err != nil {
+		return fmt.Errorf("people on several systems: %w", err)
+	}
+	for _, each := range rows {
+		of(into, each.source).Several = each.several
+	}
+	return nil
 }
 
 // Money is a sum in one currency, in its smallest unit.
@@ -244,16 +369,17 @@ const (
 	byReferrer = "referrer"
 	byLanding  = "landing"
 	byCountry  = "country"
+	byOS       = "os"
 )
 
 // NewBreakdownFromValue parses a submitted breakdown.
 func NewBreakdownFromValue(value string) (Breakdown, error) {
 	switch value {
-	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry:
+	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry, byOS:
 		return Breakdown{value}, nil
 	default:
 		return Breakdown{}, fmt.Errorf(
-			"breakdown %q is not one of channel, source, campaign, referrer, landing, country", value)
+			"breakdown %q is not one of channel, source, campaign, referrer, landing, country, os", value)
 	}
 }
 
@@ -262,7 +388,7 @@ func BreakdownChannel() Breakdown { return Breakdown{byChannel} }
 
 func (b Breakdown) String() string { return b.value }
 
-// column is the person's first-touch column of the breakdown.
+// column is what the breakdown splits a person by: their first touch, or the system they first had the app on.
 func (b Breakdown) column() string {
 	switch b.value {
 	case byChannel:
@@ -277,6 +403,8 @@ func (b Breakdown) column() string {
 		return "p.landing"
 	case byCountry:
 		return "p.country"
+	case byOS:
+		return "i.os"
 	default:
 		return "NULL"
 	}
@@ -372,9 +500,14 @@ func (w *Warehouse) Attribution(
 		}
 	}
 	origin := "coalesce(" + by.column() + ", '')"
+	with += `, i AS (
+		  SELECT person, arg_min(os, "time") AS os FROM activity
+		  WHERE install IS NOT NULL AND os IS NOT NULL GROUP BY person
+		)`
 	query := with + `
 		SELECT ` + origin + `, ` + strings.Join(columns, ", ") + `
-		FROM s0 LEFT JOIN people AS p ON p.id = s0.person ` + strings.Join(joins, " ") + `
+		FROM s0 LEFT JOIN people AS p ON p.id = s0.person LEFT JOIN i ON i.person = s0.person
+		` + strings.Join(joins, " ") + `
 		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`
 	found, err := collect(ctx, w.db, query, append(slices.Clip(args), maxRows),
 		func(rows *sql.Rows, each *AttributionRow) error {
@@ -400,7 +533,8 @@ func (w *Warehouse) addRevenue(
 	}
 	found, err := collect(ctx, w.db, with+`
 		SELECT `+origin+`, a.currency, sum(a.amount)::BIGINT
-		FROM s0 LEFT JOIN people AS p ON p.id = s0.person JOIN activity AS a ON a.person = s0.person
+		FROM s0 LEFT JOIN people AS p ON p.id = s0.person LEFT JOIN i ON i.person = s0.person
+		  JOIN activity AS a ON a.person = s0.person
 		WHERE a.amount IS NOT NULL GROUP BY 1, 2 ORDER BY 3 DESC, 2`, args,
 		func(rows *sql.Rows, each *paid) error {
 			return rows.Scan(&each.origin, &each.money.Currency, &each.money.Amount)

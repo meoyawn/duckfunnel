@@ -21,6 +21,7 @@ const (
 
 func (s *Server) routeReports(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects/{project}/overview", s.handle(s.readOverview))
+	mux.HandleFunc("GET /api/projects/{project}/online", s.handle(s.readOnline))
 	mux.HandleFunc("GET /api/projects/{project}/funnel", s.handle(s.readFunnel))
 	mux.HandleFunc("GET /api/projects/{project}/attribution", s.handle(s.readAttribution))
 	mux.HandleFunc("GET /api/projects/{project}/active", s.handle(s.readActive))
@@ -133,11 +134,12 @@ func makeOverview(
 func activeOn(
 	ctx context.Context, open *warehouse.Warehouse, config domain.Config, r warehouse.Range,
 ) (*warehouse.ActiveDay, error) {
-	days, err := open.Active(ctx, config.ActiveEvents, "", warehouse.Range{From: r.To, To: r.To})
-	if err != nil || len(days) == 0 {
+	days, err := open.Active(ctx, config.ActiveEvents, warehouse.Surface{}, warehouse.Split{},
+		warehouse.Range{From: r.To, To: r.To})
+	if err != nil || len(days) == 0 || len(days[0].Days) == 0 {
 		return nil, err
 	}
-	return &days[0], nil
+	return &days[0].Days[0], nil
 }
 
 func makeFunnel(
@@ -224,18 +226,29 @@ func (s *Server) readAttribution(_ http.ResponseWriter, r *http.Request) (any, e
 }
 
 type activeReport struct {
-	Events   []string                 `json:"events"`
-	Days     []warehouse.ActiveDay    `json:"days"`
+	Events []string               `json:"events"`
+	Parts  []warehouse.ActivePart `json:"parts"`
+	// Everyone is the last day of the range, whatever the report is narrowed to.
+	Everyone *warehouse.ActiveDay     `json:"everyone"`
 	Surfaces []warehouse.SourceActive `json:"surfaces"`
 }
 
 func makeActive(
-	ctx context.Context, project *control.Project, open *warehouse.Warehouse, source string, r warehouse.Range,
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse,
+	on warehouse.Surface, by string, r warehouse.Range,
 ) (*activeReport, error) {
+	split, err := warehouse.NewSplitFromValue(by)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
 	answer := &activeReport{Events: project.Config.ActiveEvents}
 	group, ctx := errgroup.WithContext(ctx)
 	group.Go(func() (err error) {
-		answer.Days, err = open.Active(ctx, answer.Events, source, r)
+		answer.Parts, err = open.Active(ctx, answer.Events, on, split, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Everyone, err = activeOn(ctx, open, project.Config, r)
 		return err
 	})
 	group.Go(func() (err error) {
@@ -254,7 +267,9 @@ func (s *Server) readActive(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return makeActive(r.Context(), &membership.Project, open, r.URL.Query().Get("source"), asked)
+	query := r.URL.Query()
+	on := warehouse.Surface{Source: query.Get("source"), OS: query.Get("os")}
+	return makeActive(r.Context(), &membership.Project, open, on, query.Get("split"), asked)
 }
 
 func (s *Server) readRetention(_ http.ResponseWriter, r *http.Request) (any, error) {

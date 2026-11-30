@@ -14,7 +14,31 @@ export type Money = { currency: string; amount: number }
 
 export type ActiveDay = { day: string; dau: number; wau: number; mau: number }
 
-export type Surface = { source: string; dau: number; wau: number; mau: number }
+export type Surface = {
+  source: string
+  dau: number
+  wau: number
+  mau: number
+  systems: { os: string; dau: number; wau: number; mau: number }[]
+  several: { dau: number; wau: number; mau: number }
+}
+
+export type Online = {
+  people: number
+  sources: {
+    source: string
+    people: number
+    systems: { os: string; people: number }[]
+  }[]
+  rows: {
+    person: string | null
+    source: string
+    path: string
+    country: string
+    os: string
+    since: string
+  }[]
+}
 
 export type FunnelStep = {
   label: string
@@ -52,7 +76,8 @@ export type Attribution = {
 
 export type ActiveReport = {
   events: string[]
-  days: ActiveDay[]
+  parts: { part: string; days: ActiveDay[] }[]
+  everyone: ActiveDay | null
   surfaces: Surface[]
 }
 

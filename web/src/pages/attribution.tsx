@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { type Attribution, type Config, get } from "../api.ts"
-import { exact, moneys, percent } from "../format.ts"
+import { exact, moneys, percent, systemName } from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { Empty, Report } from "../ui.tsx"
 
@@ -11,6 +11,7 @@ const BREAKDOWNS = [
   ["referrer", "Referring site"],
   ["landing", "First page"],
   ["country", "Country"],
+  ["os", "App's system"],
 ] as const
 
 export function AttributionPage(props: { slug: string; config: Config }) {
@@ -63,7 +64,11 @@ export function AttributionPage(props: { slug: string; config: Config }) {
             }
           >
             <section>
-              <h2>Where people first came from</h2>
+              <h2>
+                {report().by === "os"
+                  ? "Where people first had the app"
+                  : "Where people first came from"}
+              </h2>
               <div class="scroll">
                 <table class="attribution">
                   <thead>
@@ -85,9 +90,15 @@ export function AttributionPage(props: { slug: string; config: Config }) {
                           <th scope="row">
                             <Show
                               when={row.origin}
-                              fallback={<span class="unknown">not known</span>}
+                              fallback={
+                                <span class="unknown">
+                                  {report().by === "os" ? "no app yet" : "not known"}
+                                </span>
+                              }
                             >
-                              {row.origin}
+                              {report().by === "os"
+                                ? systemName(row.origin)
+                                : row.origin}
                             </Show>
                           </th>
                           <For each={row.people}>

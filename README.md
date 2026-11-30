@@ -8,8 +8,11 @@ visit and end with a payment, and a campaign is measured in money. Events are ke
 dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
 
 - **Funnels** across clients, with how long each step takes
-- **Attribution** by channel, source, campaign, referrer, first page and country, down to revenue
-- **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface
+- **Attribution** by channel, source, campaign, referrer, first page, country and the app's operating
+  system, down to revenue
+- **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface and
+  operating system
+- **Online now**: who has the website or the app in front of them, and on which system
 - **Retention** by week
 - **Several projects**, each with its own database, clients and team
 - **An owner key** your password manager fills; **invite links and passkeys** for a team, and not a
@@ -66,6 +69,11 @@ An event says who did it with a `visitor` (a browser's cookie ID), an `install` 
 `account` (the product's user ID) or an `email`. An event with two of them joins them into one
 person, past events included; two accounts are never joined. Only a keyed hash of an email is kept.
 `POST /v1/forget` deletes someone.
+
+### Who is online
+
+`POST /v1/online`, once a minute while someone has the product in front of them, makes them online
+until two and a half minutes after the last one. It is kept in memory and is not an event.
 
 ## Develop
 

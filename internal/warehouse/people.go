@@ -76,6 +76,49 @@ func (w *Warehouse) FindPerson(ctx context.Context, alias Alias) (*uuid.UUID, er
 	return &id, nil
 }
 
+// FoundPerson is whom an identifier names.
+type FoundPerson struct {
+	ID     uuid.UUID
+	Hidden bool
+}
+
+// FindPeople finds whom identifiers name; those that nobody has are left out.
+func (w *Warehouse) FindPeople(ctx context.Context, names []Alias) (map[Alias]FoundPerson, error) {
+	found := make(map[Alias]FoundPerson, len(names))
+	if len(names) == 0 {
+		return found, nil
+	}
+	const columns = 2
+	args := make([]any, 0, len(names)*columns)
+	values := map[[columns]string]Alias{}
+	for _, name := range names {
+		args = append(args, name.Kind.String(), name.Value)
+		values[[columns]string{name.Kind.String(), name.Value}] = name
+	}
+	type row struct {
+		kind, value, id string
+		hidden          bool
+	}
+	rows, err := collect(ctx, w.db, `
+		SELECT a.kind, a."value", p.id::VARCHAR, p.hidden
+		FROM aliases AS a
+		JOIN (VALUES `+marks(len(names), columns)+`) AS v(kind, "value") ON a.kind = v.kind AND a."value" = v."value"
+		JOIN people AS p ON p.id = a.person`, args, func(rows *sql.Rows, each *row) error {
+		return rows.Scan(&each.kind, &each.value, &each.id, &each.hidden)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find %d people: %w", len(names), err)
+	}
+	for _, each := range rows {
+		id, err := uuid.Parse(each.id)
+		if err != nil {
+			return nil, fmt.Errorf("person id %q: %w", each.id, err)
+		}
+		found[values[[columns]string{each.kind, each.value}]] = FoundPerson{id, each.hidden}
+	}
+	return found, nil
+}
+
 // Person reads one person, or whoever they were merged into; nil when there is none.
 func (w *Warehouse) Person(ctx context.Context, id uuid.UUID) (*Person, error) {
 	found, err := collect(ctx, w.db, `

@@ -2,9 +2,11 @@ import { createMemo, For, Show } from "solid-js"
 import { get, type Overview } from "../api.ts"
 import { FunnelSteps } from "../charts/funnel-steps.tsx"
 import { LineChart } from "../charts/line-chart.tsx"
-import { date, moneys, number, percent } from "../format.ts"
+import { date, moneys, number } from "../format.ts"
+import { OnlineNow } from "../online.tsx"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { href } from "../router.ts"
+import { SurfaceTable } from "../surfaces.tsx"
 import { Change, Empty, Report } from "../ui.tsx"
 
 export function OverviewPage(props: { slug: string }) {
@@ -17,6 +19,7 @@ export function OverviewPage(props: { slug: string }) {
         <h1>Overview</h1>
         <RangePicker />
       </header>
+      <OnlineNow slug={props.slug} />
       <Report data={data}>
         {report => (
           <Show
@@ -109,38 +112,10 @@ export function OverviewPage(props: { slug: string }) {
             <Show when={report().surfaces.length > 0}>
               <section>
                 <h2>Where people are active</h2>
-                <div class="scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Surface</th>
-                        <th class="n">Last day</th>
-                        <th class="n">7 days</th>
-                        <th class="n">28 days</th>
-                        <th class="n">Share of all active</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={report().surfaces}>
-                        {each => (
-                          <tr>
-                            <th scope="row">{each.source}</th>
-                            <td class="n">{number(each.dau)}</td>
-                            <td class="n">{number(each.wau)}</td>
-                            <td class="n strong">{number(each.mau)}</td>
-                            <td class="n">
-                              {percent(each.mau, report().active?.mau ?? 0)}
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </div>
-                <p class="hint">
-                  Someone active on two surfaces is in both rows, and once in
-                  the totals above.
-                </p>
+                <SurfaceTable
+                  surfaces={report().surfaces}
+                  everyone={report().active}
+                />
               </section>
             </Show>
           </Show>
