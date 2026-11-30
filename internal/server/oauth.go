@@ -45,9 +45,17 @@ func (s *Server) routeOAuth(mux *http.ServeMux) {
 func (s *Server) issuer() string   { return s.options.Base.Scheme + "://" + s.options.Base.Host }
 func (s *Server) resource() string { return s.issuer() + mcpPath }
 
+// serverMetadata leaves out the key set this server doesn't have: go-sdk sends
+// an empty jwks_uri, which programs that read it as a URL refuse.
+type serverMetadata struct {
+	oauthex.AuthServerMeta
+
+	KeySet *string `json:"jwks_uri,omitempty"`
+}
+
 func (s *Server) authorizationServer(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	respond(w, oauthex.AuthServerMeta{
+	respond(w, serverMetadata{
 		Issuer:                                     s.issuer(),
 		AuthorizationEndpoint:                      s.issuer() + "/oauth/authorize",
 		TokenEndpoint:                              s.issuer() + "/oauth/token",

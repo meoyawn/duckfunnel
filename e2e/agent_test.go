@@ -145,10 +145,11 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 		Servers []string `json:"authorization_servers"`
 	}](t, s.do(nil, http.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil, nil).body)
 	expectJSON(t, "its authorization servers", resource.Servers, `["`+base+`"]`)
-	metadata := parse[struct {
-		Documents bool `json:"client_id_metadata_document_supported"`
-	}](t, s.do(nil, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil).body)
-	expect(t, "programs with a document", metadata.Documents, true)
+	metadata := parse[map[string]any](t,
+		s.do(nil, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil).body)
+	expectJSON(t, "programs with a document", metadata["client_id_metadata_document_supported"], "true")
+	_, keys := metadata["jwks_uri"]
+	expect(t, "a key set it doesn't have", keys, false)
 
 	client, first := s.owner.connect()
 	agent := s.agent(first.Access)
