@@ -17,6 +17,10 @@ info:
 
     Sending an event again is safe: the same `id` from the same client is
     stored once.
+
+
+    A page on any origin may call these, as an app in a browser does: the
+    credentials go in `Authorization`, never in a cookie.
 servers:
   - url: https://analytics.example.com
 security:

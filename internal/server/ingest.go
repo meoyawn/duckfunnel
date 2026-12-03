@@ -42,9 +42,31 @@ var (
 )
 
 func (s *Server) routeIngest(mux *http.ServeMux) {
-	mux.HandleFunc("POST /v1/events", s.asClient(s.takeEvents))
-	mux.HandleFunc("POST /v1/online", s.asClient(s.sayOnline))
-	mux.HandleFunc("POST /v1/forget", s.asClient(s.forget))
+	mux.HandleFunc("POST /v1/events", crossOrigin(s.asClient(s.takeEvents)))
+	mux.HandleFunc("POST /v1/online", crossOrigin(s.asClient(s.sayOnline)))
+	mux.HandleFunc("POST /v1/forget", crossOrigin(s.asClient(s.forget)))
+	mux.HandleFunc("OPTIONS /v1/{operation}", preflight)
+}
+
+// crossOrigin lets an app in a browser send from its own page, whatever its
+// origin: a client's ID and secret in Authorization let a request in, never
+// a cookie or anything else a browser adds by itself, so any page may.
+func crossOrigin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		next(w, r)
+	}
+}
+
+// preflight answers a browser asking first whether a page may send.
+func preflight(w http.ResponseWriter, _ *http.Request) {
+	header := w.Header()
+	header.Set("Access-Control-Allow-Origin", "*")
+	header.Set("Access-Control-Allow-Methods", "POST")
+	header.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	// As long as browsers keep an answer: Chrome two hours, Firefox a day.
+	header.Set("Access-Control-Max-Age", "86400")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // sender is a client that proved itself, and its project.
