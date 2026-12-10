@@ -84,6 +84,7 @@ type ActiveDay struct {
 type Surface struct {
 	Source string
 	OS     string
+	Device string
 }
 
 // Split is what active people can be split by, over time.
@@ -92,10 +93,10 @@ type Split struct{ value string }
 // NewSplitFromValue parses a submitted split; nothing does not split.
 func NewSplitFromValue(value string) (Split, error) {
 	switch value {
-	case byNothing, bySource, byOS:
+	case byNothing, bySource, byOS, byDevice:
 		return Split{value}, nil
 	default:
-		return Split{}, fmt.Errorf("split %q is not one of source, os", value)
+		return Split{}, fmt.Errorf("split %q is not one of source, os, device", value)
 	}
 }
 
@@ -106,6 +107,8 @@ func (s Split) column() string {
 		return "source"
 	case byOS:
 		return "coalesce(os, '')"
+	case byDevice:
+		return "coalesce(device, '')"
 	default:
 		return "''"
 	}
@@ -130,7 +133,7 @@ func (w *Warehouse) Active(
 	query := `
 		WITH days AS (
 		  SELECT DISTINCT person, ` + by.column() + ` AS part, "time"::DATE AS day FROM activity
-		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND (? = '' OR os = ?)
+		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND (? = '' OR os = ?) AND (? = '' OR device = ?)
 		    AND "time" >= ? AND "time" < ?
 		),
 		parts AS (` + parts + `),
@@ -153,7 +156,7 @@ func (w *Warehouse) Active(
 		  (sum(d1) OVER w)::BIGINT, (sum(d7) OVER w)::BIGINT, (sum(d28) OVER w)::BIGINT
 		FROM totals WINDOW w AS (PARTITION BY part ORDER BY day) ORDER BY part = '', part, day`
 	start := r.From.Add(-(daysInMonth - 1) * day)
-	args = append(args, on.Source, on.Source, on.OS, on.OS, start, r.end(),
+	args = append(args, on.Source, on.Source, on.OS, on.OS, on.Device, on.Device, start, r.end(),
 		start.Format(dateFormat), r.end().Format(dateFormat))
 	type row struct {
 		part string
@@ -267,6 +270,50 @@ func (w *Warehouse) addSeveral(ctx context.Context, events []string, on time.Tim
 	return nil
 }
 
+// DeviceShare is a kind of device's visitors in a range, and its active people on the range's last day. A person on
+// two kinds is in both.
+type DeviceShare struct {
+	Device   string `json:"device"`
+	Visitors int64  `json:"visitors"`
+	DAU      int64  `json:"dau"`
+	WAU      int64  `json:"wau"`
+	MAU      int64  `json:"mau"`
+}
+
+// deviceOrder puts handhelds first, then computers, then the rest; an unknown device is last.
+const deviceOrder = `coalesce(list_position(['phone', 'tablet', 'desktop', 'tv', 'other'], device), 99)`
+
+// Devices splits the visitors of a range, and the people active on its last day, by the device they were on.
+func (w *Warehouse) Devices(ctx context.Context, visits, active []string, r Range) ([]DeviceShare, error) {
+	visitList, args := in(visits)
+	activeList, activeArgs := in(active)
+	week, month := r.To.Add(-(daysInWeek-1)*day), r.To.Add(-(daysInMonth-1)*day)
+	earliest := r.From
+	if month.Before(earliest) {
+		earliest = month
+	}
+	args = append(slices.Clip(args), r.From)
+	args = append(args, activeArgs...)
+	args = append(args, month, earliest, r.end(), r.To, week)
+	found, err := collect(ctx, w.db, `
+		WITH seen AS (
+		  SELECT person, coalesce(device, '') AS device, "time",
+		    "name" IN `+visitList+` AND "time" >= ? AS visited, "name" IN `+activeList+` AND "time" >= ? AS active
+		  FROM activity WHERE "time" >= ? AND "time" < ?
+		)
+		SELECT device, count(DISTINCT person) FILTER (visited),
+		  count(DISTINCT person) FILTER (active AND "time" >= ?), count(DISTINCT person) FILTER (active AND "time" >= ?),
+		  count(DISTINCT person) FILTER (active)
+		FROM seen WHERE visited OR active GROUP BY device ORDER BY `+deviceOrder,
+		args, func(rows *sql.Rows, each *DeviceShare) error {
+			return rows.Scan(&each.Device, &each.Visitors, &each.DAU, &each.WAU, &each.MAU)
+		})
+	if err != nil {
+		return nil, fmt.Errorf("devices: %w", err)
+	}
+	return found, nil
+}
+
 // Money is a sum in one currency, in its smallest unit.
 type Money struct {
 	Currency string `json:"currency"`
@@ -309,13 +356,14 @@ func (w *Warehouse) Totals(ctx context.Context, events []string, r Range) (int64
 	return people, nil
 }
 
-// Daily is a day's count of people.
+// Daily is a day's count of people, and of each device. Someone on two devices is in both.
 type Daily struct {
-	Day    string `json:"day"`
-	People int64  `json:"people"`
+	Day     string           `json:"day"`
+	People  int64            `json:"people"`
+	Devices map[string]int64 `json:"devices"`
 }
 
-// DailyPeople counts the people who did any of the events, per day.
+// DailyPeople counts the people who did any of the events, per day and per device.
 func (w *Warehouse) DailyPeople(ctx context.Context, events []string, r Range) ([]Daily, error) {
 	list, args := in(events)
 	query := `
@@ -326,10 +374,31 @@ func (w *Warehouse) DailyPeople(ctx context.Context, events []string, r Range) (
 		GROUP BY c.day ORDER BY c.day`
 	all := append([]any{r.From.Format(dateFormat), r.end().Format(dateFormat)}, args...)
 	found, err := collect(ctx, w.db, query, append(all, r.From, r.end()), func(rows *sql.Rows, each *Daily) error {
+		each.Devices = map[string]int64{}
 		return rows.Scan(&each.Day, &each.People)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("daily people: %w", err)
+	}
+	type row struct {
+		day, device string
+		people      int64
+	}
+	devices, err := collect(ctx, w.db, `
+		SELECT strftime("time"::DATE, '%Y-%m-%d'), coalesce(device, ''), count(DISTINCT person) FROM activity
+		WHERE "name" IN `+list+` AND "time" >= ? AND "time" < ? GROUP BY ALL`,
+		append(slices.Clip(args), r.From, r.end()), func(rows *sql.Rows, each *row) error {
+			return rows.Scan(&each.day, &each.device, &each.people)
+		})
+	if err != nil {
+		return nil, fmt.Errorf("daily people by device: %w", err)
+	}
+	at := map[string]int{}
+	for i, each := range found {
+		at[each.Day] = i
+	}
+	for _, each := range devices {
+		found[at[each.day]].Devices[each.device] = each.people
 	}
 	return found, nil
 }
@@ -370,16 +439,17 @@ const (
 	byLanding  = "landing"
 	byCountry  = "country"
 	byOS       = "os"
+	byDevice   = "device"
 )
 
 // NewBreakdownFromValue parses a submitted breakdown.
 func NewBreakdownFromValue(value string) (Breakdown, error) {
 	switch value {
-	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry, byOS:
+	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry, byOS, byDevice:
 		return Breakdown{value}, nil
 	default:
 		return Breakdown{}, fmt.Errorf(
-			"breakdown %q is not one of channel, source, campaign, referrer, landing, country, os", value)
+			"breakdown %q is not one of channel, source, campaign, referrer, landing, country, os, device", value)
 	}
 }
 
@@ -388,7 +458,8 @@ func BreakdownChannel() Breakdown { return Breakdown{byChannel} }
 
 func (b Breakdown) String() string { return b.value }
 
-// column is what the breakdown splits a person by: their first touch, or the system they first had the app on.
+// column is what the breakdown splits a person by: their first touch, the system they first had the app on, or the
+// device they first came on.
 func (b Breakdown) column() string {
 	switch b.value {
 	case byChannel:
@@ -403,10 +474,24 @@ func (b Breakdown) column() string {
 		return "p.landing"
 	case byCountry:
 		return "p.country"
-	case byOS:
-		return "i.os"
+	case byOS, byDevice:
+		return "i.first"
 	default:
 		return "NULL"
+	}
+}
+
+// firsts is what the breakdown needs of each person's earliest events, as i.first: the system they first had the app
+// on, or the device they first came on.
+func (b Breakdown) firsts() string {
+	switch b.value {
+	case byOS:
+		return `SELECT person, arg_min(os, "time") AS first FROM activity
+		  WHERE install IS NOT NULL AND os IS NOT NULL GROUP BY person`
+	case byDevice:
+		return `SELECT person, arg_min(device, "time") AS first FROM activity WHERE device IS NOT NULL GROUP BY person`
+	default:
+		return `SELECT NULL::UUID AS person, NULL::VARCHAR AS first LIMIT 0`
 	}
 }
 
@@ -500,10 +585,7 @@ func (w *Warehouse) Attribution(
 		}
 	}
 	origin := "coalesce(" + by.column() + ", '')"
-	with += `, i AS (
-		  SELECT person, arg_min(os, "time") AS os FROM activity
-		  WHERE install IS NOT NULL AND os IS NOT NULL GROUP BY person
-		)`
+	with += `, i AS (` + by.firsts() + `)`
 	query := with + `
 		SELECT ` + origin + `, ` + strings.Join(columns, ", ") + `
 		FROM s0 LEFT JOIN people AS p ON p.id = s0.person LEFT JOIN i ON i.person = s0.person

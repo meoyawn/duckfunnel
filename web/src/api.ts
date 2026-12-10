@@ -30,12 +30,25 @@ export type Surface = {
   several: { dau: number; wau: number; mau: number }
 }
 
+/** A device's visitors in a range, and its active people at its end. */
+export type DeviceShare = {
+  device: string
+  visitors: number
+  dau: number
+  wau: number
+  mau: number
+}
+
+export type OnlineDevice = { device: string; people: number }
+
 export type Online = {
   people: number
+  devices: OnlineDevice[]
   sources: {
     source: string
     people: number
     systems: { os: string; people: number }[]
+    devices: OnlineDevice[]
   }[]
   rows: {
     person: string | null
@@ -43,6 +56,7 @@ export type Online = {
     path: string
     country: string
     os: string
+    device: string
     since: string
   }[]
 }
@@ -65,10 +79,15 @@ export type Overview = {
   from: string
   to: string
   visitors: Count
-  dailyVisitors: { day: string; people: number }[]
+  dailyVisitors: {
+    day: string
+    people: number
+    devices: Record<string, number>
+  }[]
   active: ActiveDay | null
   activeBefore: ActiveDay | null
   surfaces: Surface[]
+  devices: DeviceShare[]
   revenue: Money[]
   revenueBefore: Money[]
   funnel: FunnelReport | null
@@ -107,6 +126,7 @@ export type PersonEvent = {
   channel: string | null
   country: string | null
   os: string | null
+  device: string | null
   amount: number | null
   currency: string | null
 }

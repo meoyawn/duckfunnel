@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -207,19 +208,18 @@ func (f sender) event(sent openapi.NewEvent, now time.Time) (*warehouse.Event, e
 		ID:   uuid.NewSHA1(uuid.NameSpaceURL, []byte(f.project.ID+"/"+f.client.Name+"/"+sent.Id)),
 		Time: at, Received: now, Source: f.client.Name, Name: sent.Name,
 		Visitor: given(sent.Visitor), Install: given(sent.Install), Account: given(sent.Account),
-		Country: given(sent.Country), OS: string(given(sent.Os)), AppVersion: cut(given(sent.AppVersion), maxVersion),
-		Amount: sent.Amount, Currency: given(sent.Currency),
+		Country: given(sent.Country), OS: string(given(sent.Os)), Device: string(given(sent.Device)),
+		AppVersion: cut(given(sent.AppVersion), maxVersion), Amount: sent.Amount, Currency: given(sent.Currency),
 	}
 	if email := given(sent.Email); email != "" {
 		event.Email = f.project.HashEmail(email)
 	}
 	if agent != "" {
 		browser := parseAgent(agent)
-		event.Browser, event.Device = browser.browser, browser.device
-		if event.OS == "" {
-			event.OS = browser.os
-		}
+		event.Browser = browser.browser
+		event.OS, event.Device = cmp.Or(event.OS, browser.os), cmp.Or(event.Device, browser.device)
 	}
+	event.OS, event.Device = settle(event.OS, event.Device)
 	if address := given(sent.Url); address != "" {
 		page, err := wholeURL(address)
 		if err != nil {
@@ -288,7 +288,7 @@ func (f sender) allowedPublic(sent openapi.NewEvent) error {
 }
 
 func allowedDetails(sent openapi.NewEvent) error {
-	if err := allowedPlace(given(sent.Country), string(given(sent.Os))); err != nil {
+	if err := allowedPlace(given(sent.Country), string(given(sent.Os)), string(given(sent.Device))); err != nil {
 		return err
 	}
 	currency := given(sent.Currency)
@@ -301,12 +301,15 @@ func allowedDetails(sent openapi.NewEvent) error {
 	return nil
 }
 
-func allowedPlace(country, system string) error {
+func allowedPlace(country, system, device string) error {
 	if country != "" && !countryCode.MatchString(country) {
 		return fmt.Errorf("country %q must be two capital letters", cut(country, maxVersion))
 	}
 	if system != "" && !slices.Contains(systems, system) {
 		return fmt.Errorf("os %q is not one of %s", cut(system, maxVersion), strings.Join(systems, ", "))
+	}
+	if device != "" && !slices.Contains(devices, device) {
+		return fmt.Errorf("device %q is not one of %s", cut(device, maxVersion), strings.Join(devices, ", "))
 	}
 	return nil
 }

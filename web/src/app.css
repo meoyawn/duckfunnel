@@ -1068,3 +1068,9 @@ tfoot th {
     transition: none !important;
   }
 }
+
+/* A share's bar and its percent, the bars lined up whatever the percent's width. */
+.share {
+  display: inline-block;
+  min-width: 3.2em;
+}

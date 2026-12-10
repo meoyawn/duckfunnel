@@ -20,6 +20,7 @@ type PersonEvent struct {
 	Channel  *string `json:"channel"`
 	Country  *string `json:"country"`
 	OS       *string `json:"os"`
+	Device   *string `json:"device"`
 	Amount   *int64  `json:"amount"`
 	Currency *string `json:"currency"`
 }
@@ -42,11 +43,12 @@ type Person struct {
 }
 
 const timelineColumns = `
-	strftime("time", '%Y-%m-%dT%H:%M:%SZ'), person::VARCHAR, source, "name", path, channel, country, os, amount, currency`
+	strftime("time", '%Y-%m-%dT%H:%M:%SZ'), person::VARCHAR, source, "name", path, channel, country, os, device, amount,
+	currency`
 
 func scanTimeline(rows *sql.Rows, each *PersonEvent) error {
 	return rows.Scan(&each.Time, &each.Person, &each.Source, &each.Name, &each.Path, &each.Channel,
-		&each.Country, &each.OS, &each.Amount, &each.Currency)
+		&each.Country, &each.OS, &each.Device, &each.Amount, &each.Currency)
 }
 
 // Recent lists the latest events.

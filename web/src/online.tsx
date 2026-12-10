@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js"
 import { get, type Online, sentence } from "./api.ts"
-import { ago, exact, plural, systemName } from "./format.ts"
+import { DeviceCounts } from "./devices.tsx"
+import { ago, deviceName, exact, plural, systemName } from "./format.ts"
 import { href } from "./router.ts"
 
 const EVERY = 15_000
@@ -41,12 +42,18 @@ export function OnlineNow(props: { slug: string }) {
         <div>
           <dt>Online now</dt>
           <dd>{exact(report()?.people ?? 0)}</dd>
+          <dd class="systems">
+            <DeviceCounts devices={report()?.devices ?? []} />
+          </dd>
         </div>
         <For each={report()?.sources ?? []}>
           {each => (
             <div>
               <dt>{each.source}</dt>
               <dd>{exact(each.people)}</dd>
+              <dd class="systems">
+                <DeviceCounts devices={each.devices} />
+              </dd>
               <dd class="systems">
                 <For each={each.systems.filter(system => system.os)}>
                   {system => (
@@ -72,6 +79,7 @@ export function OnlineNow(props: { slug: string }) {
               <tr>
                 <th>Person</th>
                 <th>On</th>
+                <th>Device</th>
                 <th>System</th>
                 <th>Page</th>
                 <th>Country</th>
@@ -95,6 +103,7 @@ export function OnlineNow(props: { slug: string }) {
                       </Show>
                     </th>
                     <td>{each.source}</td>
+                    <td>{each.device ? deviceName(each.device) : ""}</td>
                     <td>{each.os ? systemName(each.os) : ""}</td>
                     <td>{each.path}</td>
                     <td>{each.country}</td>

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { type Attribution, type Config, get } from "../api.ts"
-import { exact, moneys, percent, systemName } from "../format.ts"
+import { deviceName, exact, moneys, percent, systemName } from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { Empty, Report } from "../ui.tsx"
 
@@ -12,7 +12,19 @@ const BREAKDOWNS = [
   ["landing", "First page"],
   ["country", "Country"],
   ["os", "App's system"],
+  ["device", "First device"],
 ] as const
+
+const HEADINGS: Record<string, string> = {
+  os: "Where people first had the app",
+  device: "What people first came on",
+}
+
+function origin(by: string, value: string) {
+  if (by === "os") return systemName(value)
+  if (by === "device") return deviceName(value)
+  return value
+}
 
 export function AttributionPage(props: { slug: string; config: Config }) {
   const [by, setBy] = createSignal<string>("channel")
@@ -65,9 +77,7 @@ export function AttributionPage(props: { slug: string; config: Config }) {
           >
             <section>
               <h2>
-                {report().by === "os"
-                  ? "Where people first had the app"
-                  : "Where people first came from"}
+                {HEADINGS[report().by] ?? "Where people first came from"}
               </h2>
               <div class="scroll">
                 <table class="attribution">
@@ -96,9 +106,7 @@ export function AttributionPage(props: { slug: string; config: Config }) {
                                 </span>
                               }
                             >
-                              {report().by === "os"
-                                ? systemName(row.origin)
-                                : row.origin}
+                              {origin(report().by, row.origin)}
                             </Show>
                           </th>
                           <For each={row.people}>

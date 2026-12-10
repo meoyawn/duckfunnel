@@ -164,6 +164,8 @@ components:
           pattern: "^[A-Z]{2}$"
         os:
           $ref: "#/components/schemas/System"
+        device:
+          $ref: "#/components/schemas/Device"
         app_version:
           type: string
           maxLength: 40
@@ -182,6 +184,16 @@ components:
     System:
       type: string
       enum: [ios, android, macos, windows, linux, chromeos]
+    Device:
+      type: string
+      enum: [phone, tablet, desktop, tv, other]
+      description: >-
+        What kind of device someone has in front of them. Send it when the
+        client knows better than its user agent: Safari on an iPad says it is
+        a Mac, and Chrome on a big Android tablet that it is Linux. Left out,
+        the user agent says, or else the system: macOS, Windows, Linux and
+        ChromeOS are desktops. A tablet whose user agent says Mac is an iPad,
+        on iOS.
     Stored:
       type: object
       required: [accepted, duplicate, dropped]
@@ -217,12 +229,14 @@ components:
           description: The page they have open. Only its path is kept.
         user_agent:
           type: string
-          description: Read for the system; bots are not online.
+          description: Read for the device and system; bots are not online.
         country:
           type: string
           pattern: "^[A-Z]{2}$"
         os:
           $ref: "#/components/schemas/System"
+        device:
+          $ref: "#/components/schemas/Device"
     Forget:
       type: object
       description: Exactly one of them.

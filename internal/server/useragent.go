@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/meoyawn/duckfunnel/internal/openapi"
@@ -14,9 +15,23 @@ const (
 	osLinux   = string(openapi.SystemLinux)
 	osChrome  = string(openapi.SystemChromeos)
 
-	devicePhone   = "phone"
-	deviceTablet  = "tablet"
-	deviceDesktop = "desktop"
+	devicePhone   = string(openapi.DevicePhone)
+	deviceTablet  = string(openapi.DeviceTablet)
+	deviceDesktop = string(openapi.DeviceDesktop)
+	deviceTV      = string(openapi.DeviceTv)
+	deviceOther   = string(openapi.DeviceOther)
+)
+
+var devices = []string{devicePhone, deviceTablet, deviceDesktop, deviceTV, deviceOther}
+
+// televisions and others are parts of the user agents of what is neither a computer nor in a hand. They go first: a
+// television says it runs Android or Linux, and a console that it runs Windows.
+var (
+	televisions = []string{
+		"SmartTV", "SMART-TV", "Smart-TV", "HbbTV", "Web0S", "GoogleTV", "Android TV", "AndroidTV", "CrKey",
+		"AppleTV", "Roku", "BRAVIA", "Viera", "; AFT",
+	}
+	others = []string{"PlayStation", "Xbox", "Nintendo", "OculusBrowser"}
 )
 
 // agent is what a browser says it is.
@@ -30,15 +45,7 @@ var bots = []string{
 	"feedfetcher", "google-read-aloud", "chrome-lighthouse", "bytespider", "dataprovider", "semrush", "ahrefs",
 }
 
-func isBot(userAgent string) bool {
-	lower := strings.ToLower(userAgent)
-	for _, part := range bots {
-		if strings.Contains(lower, part) {
-			return true
-		}
-	}
-	return false
-}
+func isBot(userAgent string) bool { return containsAny(strings.ToLower(userAgent), bots) }
 
 func parseAgent(userAgent string) agent {
 	return agent{agentOS(userAgent), agentBrowser(userAgent), agentDevice(userAgent)}
@@ -87,6 +94,10 @@ func agentBrowser(userAgent string) string {
 
 func agentDevice(userAgent string) string {
 	switch {
+	case containsAny(userAgent, televisions):
+		return deviceTV
+	case containsAny(userAgent, others):
+		return deviceOther
 	case strings.Contains(userAgent, "iPad"), strings.Contains(userAgent, "Tablet"),
 		strings.Contains(userAgent, "Android") && !strings.Contains(userAgent, "Mobile"):
 		return deviceTablet
@@ -97,5 +108,27 @@ func agentDevice(userAgent string) string {
 		return ""
 	default:
 		return deviceDesktop
+	}
+}
+
+func containsAny(text string, parts []string) bool {
+	for _, part := range parts {
+		if strings.Contains(text, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// settle fills in the device and the system from each other. A computer's system is only on a computer; a phone's is on
+// tablets too. A Mac is never a tablet: one that says it is, is an iPad, whose Safari says it is a Mac.
+func settle(system, device string) (string, string) {
+	switch {
+	case device == "" && slices.Contains([]string{osMacOS, osWindows, osLinux, osChrome}, system):
+		return system, deviceDesktop
+	case device == deviceTablet && system == osMacOS:
+		return osIOS, device
+	default:
+		return system, device
 	}
 }

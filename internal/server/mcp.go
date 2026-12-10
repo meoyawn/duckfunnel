@@ -37,8 +37,8 @@ const sqlHelp = `Runs one read-only DuckDB 2 SQL statement on a copy of the proj
 
 Tables:
   events(id UUID, "time" TIMESTAMP, received TIMESTAMP, source VARCHAR, "name" VARCHAR, person UUID, path, channel,
-    referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content, country, os, browser, device, app_version,
-    amount BIGINT in the currency's smallest unit, currency VARCHAR, properties JSON)
+    referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content, country, os, browser, device (phone, tablet,
+    desktop, tv, other), app_version, amount BIGINT in the currency's smallest unit, currency VARCHAR, properties JSON)
   people(person UUID, has_account BOOLEAN, first_seen TIMESTAMP, last_seen TIMESTAMP, first_touch TIMESTAMP, channel,
     referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content, landing, country), attributed by first visit
 
@@ -133,7 +133,7 @@ type funnelInput struct {
 type attributionInput struct {
 	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
 	Funnel  string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
-	By      string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, landing, country or the app's os"`
+	By      string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, landing, country, os or device"`
 	From    string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
 	To      string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
 }
@@ -142,7 +142,8 @@ type activeInput struct {
 	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
 	Source  string `json:"source,omitempty" jsonschema:"only one surface, such as app or web"`
 	OS      string `json:"os,omitempty" jsonschema:"only one system: ios, android, macos, windows, linux or chromeos"`
-	Split   string `json:"split,omitempty" jsonschema:"source or os, to get days for each; someone on two is in both"`
+	Device  string `json:"device,omitempty" jsonschema:"only one device: phone, tablet, desktop, tv or other"`
+	Split   string `json:"split,omitempty" jsonschema:"source, os or device, for days of each; someone on two is in both"`
 	From    string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01"`
 	To      string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
 }
@@ -196,15 +197,16 @@ func (s *Server) addTools(server *mcp.Server) {
 		"Lists the projects you may read, with their funnels, and which events mean a visit and an active person."),
 		s.toolProjects)
 	mcp.AddTool(server, reader("overview", "Overview",
-		"Visitors, active people, revenue and the main funnel of a range, next to the range before it."), s.toolOverview)
+		"Visitors, active people, revenue and the main funnel of a range, next to the range before it; visitors and "+
+			"active people by device: phone, tablet, desktop."), s.toolOverview)
 	mcp.AddTool(server, reader("online", "Online now",
-		"Who is here right now, deduplicated by person, and per client and operating system."), s.toolOnline)
+		"Who is here right now, deduplicated by person, and per device, client and operating system."), s.toolOnline)
 	mcp.AddTool(server, reader("funnel", "Funnel",
 		"How many of the people who entered in a range reached each step, and how long it took."), s.toolFunnel)
 	mcp.AddTool(server, reader("attribution", "Attribution",
 		"The funnel split by where people first came from, with what they paid."), s.toolAttribution)
 	mcp.AddTool(server, reader("active", "Active people",
-		"DAU, WAU (7 days) and MAU (28 days) per day, and per surface and operating system."), s.toolActive)
+		"DAU, WAU (7 days) and MAU (28 days) per day, and per surface, operating system and device."), s.toolActive)
 	mcp.AddTool(server, reader("retention", "Retention",
 		"Weekly cohorts by the first active week: how many came back each week since."), s.toolRetention)
 	mcp.AddTool(server, reader("events", "Events",
@@ -306,7 +308,7 @@ func (s *Server) toolActive(
 	if err != nil {
 		return nil, nil, err
 	}
-	on := warehouse.Surface{Source: input.Source, OS: input.OS}
+	on := warehouse.Surface{Source: input.Source, OS: input.OS, Device: input.Device}
 	answer, err := makeActive(ctx, project, open, on, input.Split, asked)
 	return nil, answer, s.toolError(ctx, err)
 }

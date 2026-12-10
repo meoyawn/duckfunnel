@@ -9,11 +9,12 @@ The same binary takes events, serves the
 dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
 
 - **Funnels** across clients, with how long each step takes
-- **Attribution** by channel, source, campaign, referrer, first page, country and the app's operating
-  system, down to revenue
-- **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface and
-  operating system
-- **Online now**: who has the website or the app in front of them, and on which system
+- **Phone, tablet or desktop**: visitors and active people by device, per day too
+- **Attribution** by channel, source, campaign, referrer, first page, country, the app's operating
+  system and the first device, down to revenue
+- **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface, operating
+  system and device
+- **Online now**: who has the website or the app in front of them, and on which device and system
 - **Retention** by week
 - **Several projects**, each with its own name, logo (SVG), database, clients and team
 - **An owner key** your password manager fills; **invite links and passkeys** for a team, and not a
@@ -63,6 +64,13 @@ oasmith --openapi openapi.yaml --mode client --lang typescript --out src/gen/ana
 A **server** client keeps its secret, and may say who someone is and what they paid. A **public**
 client ships in an app, where anyone can read its secret: it sends only the events it is allowed to,
 for an install, at a limited rate.
+
+### What device
+
+An event's `device` is `phone`, `tablet`, `desktop`, `tv` or `other`. Send it where the client knows
+better than its user agent: Safari on an iPad says it is a Mac, Chrome on a big Android tablet that it
+is Linux, and an app sends no user agent at all. Left out, the user agent says, or else the system:
+macOS, Windows, Linux and ChromeOS are desktops. A tablet whose user agent says Mac is an iPad, on iOS.
 
 ### Who is who
 

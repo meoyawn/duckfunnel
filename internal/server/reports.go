@@ -71,6 +71,7 @@ type overview struct {
 	Active   *warehouse.ActiveDay     `json:"active"`
 	Before   *warehouse.ActiveDay     `json:"activeBefore"`
 	Surfaces []warehouse.SourceActive `json:"surfaces"`
+	Devices  []warehouse.DeviceShare  `json:"devices"`
 	Revenue  []warehouse.Money        `json:"revenue"`
 	Earlier  []warehouse.Money        `json:"revenueBefore"`
 	Funnel   *funnelReport            `json:"funnel"`
@@ -111,6 +112,10 @@ func makeOverview(
 	})
 	group.Go(func() (err error) {
 		answer.Surfaces, err = open.ActiveBySource(ctx, config.ActiveEvents, r.To)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Devices, err = open.Devices(ctx, config.VisitEvents, config.ActiveEvents, r)
 		return err
 	})
 	group.Go(func() (err error) {
@@ -268,7 +273,7 @@ func (s *Server) readActive(_ http.ResponseWriter, r *http.Request) (any, error)
 		return nil, err
 	}
 	query := r.URL.Query()
-	on := warehouse.Surface{Source: query.Get("source"), OS: query.Get("os")}
+	on := warehouse.Surface{Source: query.Get("source"), OS: query.Get("os"), Device: query.Get("device")}
 	return makeActive(r.Context(), &membership.Project, open, on, query.Get("split"), asked)
 }
 

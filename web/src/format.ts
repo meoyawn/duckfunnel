@@ -75,6 +75,35 @@ const SYSTEMS: Record<string, string> = {
 /** An operating system by the name people know it by. */
 export const systemName = (os: string) => SYSTEMS[os] ?? (os || "unknown")
 
+/** Devices as they read best: in a hand, then on a desk, then the rest. */
+export const DEVICES = ["phone", "tablet", "desktop", "tv", "other"]
+
+const DEVICE_NAMES: Record<string, string> = {
+  phone: "Phone",
+  tablet: "Tablet",
+  desktop: "Desktop",
+  tv: "TV",
+  other: "Other",
+}
+
+export const deviceName = (device: string) =>
+  DEVICE_NAMES[device] ?? (device || "Not known")
+
+/** A device keeps its color on every page; the first color is everyone's. */
+export function deviceColor(device: string) {
+  const slot = DEVICES.indexOf(device)
+  return slot < 0 ? "var(--control)" : `var(--series-${slot + 2})`
+}
+
+/** Devices in their order, the unknown last. */
+export const byDevice = <T>(all: T[], device: (each: T) => string) =>
+  all.toSorted((a, b) => rank(device(a)) - rank(device(b)))
+
+const rank = (device: string) => {
+  const slot = DEVICES.indexOf(device)
+  return slot < 0 ? DEVICES.length : slot
+}
+
 /** Minutes ago, for something that is going on. */
 export function ago(time: string) {
   const minutes = Math.floor((Date.now() - new Date(time).getTime()) / 60_000)

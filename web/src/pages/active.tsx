@@ -1,7 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { type ActiveReport, get } from "../api.ts"
 import { LineChart } from "../charts/line-chart.tsx"
-import { percent, systemName } from "../format.ts"
+import {
+  byDevice,
+  DEVICES,
+  deviceColor,
+  deviceName,
+  percent,
+  systemName,
+} from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { href } from "../router.ts"
 import { SurfaceTable } from "../surfaces.tsx"
@@ -9,11 +16,12 @@ import { Empty, Report } from "../ui.tsx"
 
 export function ActivePage(props: { slug: string }) {
   const [surface, setSurface] = createSignal("")
+  const [device, setDevice] = createSignal("")
   const [split, setSplit] = createSignal<Split>("")
   const [measure, setMeasure] = createSignal<Measure>("mau")
   const data = createMemo(() =>
     get<ActiveReport>(
-      `/api/projects/${props.slug}/active?${surfaceQuery(surface())}&split=${split()}&${rangeQuery()}`,
+      `/api/projects/${props.slug}/active?${surfaceQuery(surface())}&device=${device()}&split=${split()}&${rangeQuery()}`,
     ),
   )
   return (
@@ -58,6 +66,18 @@ export function ActivePage(props: { slug: string }) {
                 </select>
               </label>
               <label class="filter">
+                Device
+                <select
+                  value={device()}
+                  onChange={event => setDevice(event.currentTarget.value)}
+                >
+                  <option value="">All</option>
+                  <For each={DEVICES}>
+                    {each => <option value={each}>{deviceName(each)}</option>}
+                  </For>
+                </select>
+              </label>
+              <label class="filter">
                 Split by
                 <select
                   value={split()}
@@ -66,6 +86,7 @@ export function ActivePage(props: { slug: string }) {
                   }
                 >
                   <option value="">Nothing</option>
+                  <option value="device">Device</option>
                   <option value="os">Operating system</option>
                   <option value="source">Surface</option>
                 </select>
@@ -89,14 +110,14 @@ export function ActivePage(props: { slug: string }) {
             <section>
               <h2>
                 {split()
-                  ? `${MEASURES.find(each => each[0] === measure())?.[1]} by ${split() === "os" ? "operating system" : "surface"}`
+                  ? `${MEASURES.find(each => each[0] === measure())?.[1]} by ${SPLITS[split()]}`
                   : "Active per day, 7 days and 28 days"}
               </h2>
               <Show
                 when={report().parts.length > 0}
                 fallback={
                   <Empty title="Nobody was active in these days">
-                    Pick more days, or another surface.
+                    Pick more days, another surface or another device.
                   </Empty>
                 }
               >
@@ -145,7 +166,14 @@ const MEASURES = [
 ] as const
 
 type Measure = (typeof MEASURES)[number][0]
-type Split = "" | "os" | "source"
+type Split = "" | "device" | "os" | "source"
+
+const SPLITS: Record<Split, string> = {
+  "": "",
+  device: "device",
+  os: "operating system",
+  source: "surface",
+}
 
 /** A system keeps its color, whichever others are there. */
 const SYSTEM_COLORS = ["ios", "android", "macos", "windows", "linux"]
@@ -159,6 +187,12 @@ const measures = (report: ActiveReport) =>
   }))
 
 function parts(report: ActiveReport, split: Split, measure: Measure) {
+  if (split === "device")
+    return byDevice(report.parts, each => each.part).map(each => ({
+      name: deviceName(each.part),
+      color: deviceColor(each.part),
+      values: each.days.map(day => day[measure]),
+    }))
   return report.parts.map((each, i) => {
     const slot = split === "os" ? SYSTEM_COLORS.indexOf(each.part) : i
     return {

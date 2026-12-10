@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ type here struct {
 	path    string
 	country string
 	os      string
+	device  string
 }
 
 func newPresence() *presence {
@@ -135,6 +137,7 @@ func (s *Server) sayOnline(w http.ResponseWriter, r *http.Request, from sender) 
 func (f sender) here(sent openapi.Online, now time.Time) (*here, error) {
 	one := &here{
 		source: f.client.Name, since: now, last: now, country: given(sent.Country), os: string(given(sent.Os)),
+		device: string(given(sent.Device)),
 		names: []warehouse.Alias{
 			{Kind: domain.AliasAccount(), Value: given(sent.Account)},
 			{Kind: domain.AliasInstall(), Value: given(sent.Install)},
@@ -149,8 +152,10 @@ func (f sender) here(sent openapi.Online, now time.Time) (*here, error) {
 		if isBot(agent) {
 			return nil, nil
 		}
-		one.os = cmp.Or(one.os, parseAgent(agent).os)
+		parsed := parseAgent(agent)
+		one.os, one.device = cmp.Or(one.os, parsed.os), cmp.Or(one.device, parsed.device)
 	}
+	one.os, one.device = settle(one.os, one.device)
 	if address := given(sent.Url); address != "" {
 		page, err := wholeURL(address)
 		if err != nil {
@@ -173,7 +178,7 @@ func (f sender) allowedHere(one *here) error {
 			return fmt.Errorf("%s is longer than %d characters", name.Kind, maxIdentifier)
 		}
 	}
-	return allowedPlace(one.country, one.os)
+	return allowedPlace(one.country, one.os, one.device)
 }
 
 type onlineSystem struct {
@@ -181,10 +186,16 @@ type onlineSystem struct {
 	People int    `json:"people"`
 }
 
+type onlineDevice struct {
+	Device string `json:"device"`
+	People int    `json:"people"`
+}
+
 type onlineSource struct {
 	Source  string         `json:"source"`
 	People  int            `json:"people"`
 	Systems []onlineSystem `json:"systems"`
+	Devices []onlineDevice `json:"devices"`
 }
 
 type onlinePerson struct {
@@ -194,11 +205,14 @@ type onlinePerson struct {
 	Path    string  `json:"path"`
 	Country string  `json:"country"`
 	OS      string  `json:"os"`
+	Device  string  `json:"device"`
 	Since   string  `json:"since"`
 }
 
 type onlineReport struct {
-	People  int            `json:"people"`
+	People int `json:"people"`
+	// Devices splits everyone by what they have in front of them. Someone on two is in both.
+	Devices []onlineDevice `json:"devices"`
 	Sources []onlineSource `json:"sources"`
 	// Rows is one per person and client, the latest to come first.
 	Rows []onlinePerson `json:"rows"`
@@ -215,9 +229,9 @@ func makeOnline(ctx context.Context, open *tenant) (*onlineReport, error) {
 		return nil, err
 	}
 	answer := &onlineReport{Sources: []onlineSource{}, Rows: []onlinePerson{}}
-	people, bySource := crowd{}, map[string]*onSource{}
+	people, devices, bySource := crowd{}, groups{}, map[string]*onSource{}
 	for _, source := range sources {
-		bySource[source] = &onSource{crowd{}, map[string]crowd{}}
+		bySource[source] = &onSource{crowd{}, groups{}, groups{}}
 	}
 	for _, one := range all {
 		found, who := one.identify(known)
@@ -229,9 +243,11 @@ func makeOnline(ctx context.Context, open *tenant) (*onlineReport, error) {
 			answer.Rows = append(answer.Rows, one.row(found))
 		}
 		people[who] = true
-		on.add(who, one.os)
+		devices.add(one.device, who)
+		on.add(who, one)
 	}
 	answer.People = len(people)
+	answer.Devices = counted(devices, func(device string, people int) onlineDevice { return onlineDevice{device, people} })
 	for _, source := range sources {
 		answer.Sources = append(answer.Sources, bySource[source].report(source))
 	}
@@ -241,34 +257,53 @@ func makeOnline(ctx context.Context, open *tenant) (*onlineReport, error) {
 // crowd is people, each once.
 type crowd map[string]bool
 
-// onSource is the people of one client, and of each system there.
-type onSource struct {
-	people  crowd
-	systems map[string]crowd
+// groups is the people of each part of a split, such as each system.
+type groups map[string]crowd
+
+func (g groups) add(part, who string) {
+	if g[part] == nil {
+		g[part] = crowd{}
+	}
+	g[part][who] = true
 }
 
-func (o *onSource) add(who, system string) {
-	o.people[who] = true
-	if o.systems[system] == nil {
-		o.systems[system] = crowd{}
+// counted lists the parts, the most people first.
+func counted[T any](g groups, each func(part string, people int) T) []T {
+	parts := slices.SortedFunc(maps.Keys(g), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(g[b]), len(g[a])), strings.Compare(a, b))
+	})
+	found := make([]T, 0, len(parts))
+	for _, part := range parts {
+		found = append(found, each(part, len(g[part])))
 	}
-	o.systems[system][who] = true
+	return found
+}
+
+// onSource is the people of one client, and of each system and device there.
+type onSource struct {
+	people  crowd
+	systems groups
+	devices groups
+}
+
+func (o *onSource) add(who string, one here) {
+	o.people[who] = true
+	o.systems.add(one.os, who)
+	o.devices.add(one.device, who)
 }
 
 func (o *onSource) report(source string) onlineSource {
-	answer := onlineSource{source, len(o.people), []onlineSystem{}}
-	for system, people := range o.systems {
-		answer.Systems = append(answer.Systems, onlineSystem{system, len(people)})
+	return onlineSource{
+		Source: source, People: len(o.people),
+		Systems: counted(o.systems, func(system string, people int) onlineSystem { return onlineSystem{system, people} }),
+		Devices: counted(o.devices, func(device string, people int) onlineDevice { return onlineDevice{device, people} }),
 	}
-	slices.SortFunc(answer.Systems, func(a, b onlineSystem) int {
-		return cmp.Or(cmp.Compare(b.People, a.People), strings.Compare(a.OS, b.OS))
-	})
-	return answer
 }
 
 func (h here) row(found *warehouse.FoundPerson) onlinePerson {
 	row := onlinePerson{
-		Source: h.source, Path: h.path, Country: h.country, OS: h.os, Since: h.since.Format(time.RFC3339),
+		Source: h.source, Path: h.path, Country: h.country, OS: h.os, Device: h.device,
+		Since: h.since.Format(time.RFC3339),
 	}
 	if found != nil {
 		id := found.ID.String()

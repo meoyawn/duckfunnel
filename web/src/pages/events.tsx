@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { type EventCount, get, type PersonEvent, post, sentence } from "../api.ts"
-import { exact, money, systemName, when } from "../format.ts"
+import { deviceName, exact, money, systemName, when } from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { go, href } from "../router.ts"
 import { Empty, Report } from "../ui.tsx"
@@ -166,6 +166,7 @@ const details = (event: PersonEvent) =>
     event.path,
     event.channel,
     event.country,
+    event.device ? deviceName(event.device) : null,
     event.os ? systemName(event.os) : null,
     event.amount !== null && event.currency
       ? money({ amount: event.amount, currency: event.currency })

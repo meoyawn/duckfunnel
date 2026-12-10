@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS aliases (
   PRIMARY KEY (kind, "value")
 );
 
+-- Events from before clients said what device they were on: a computer's system can only be on a computer. Ingest
+-- does the same for new ones, so after the first time nothing matches.
+UPDATE events SET device = 'desktop'
+WHERE device IS NULL AND os IN ('macos', 'windows', 'linux', 'chromeos');
+
 -- A person who turned out to be someone already known.
 CREATE TABLE IF NOT EXISTS merges (
   person UUID PRIMARY KEY,

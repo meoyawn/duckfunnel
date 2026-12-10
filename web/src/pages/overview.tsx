@@ -2,7 +2,15 @@ import { createMemo, For, Show } from "solid-js"
 import { get, type Overview } from "../api.ts"
 import { FunnelSteps } from "../charts/funnel-steps.tsx"
 import { LineChart } from "../charts/line-chart.tsx"
-import { date, moneys, number } from "../format.ts"
+import { DeviceTable } from "../devices.tsx"
+import {
+  byDevice,
+  date,
+  deviceColor,
+  deviceName,
+  moneys,
+  number,
+} from "../format.ts"
 import { OnlineNow } from "../online.tsx"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { href } from "../router.ts"
@@ -82,18 +90,23 @@ export function OverviewPage(props: { slug: string }) {
               </div>
             </dl>
 
+            <Show when={report().devices.length > 0}>
+              <section>
+                <h2>Phone, tablet or desktop</h2>
+                <DeviceTable
+                  devices={report().devices}
+                  visitors={report().visitors.now}
+                  active={report().active?.mau ?? 0}
+                />
+              </section>
+            </Show>
+
             <section>
               <h2>Visitors per day</h2>
               <LineChart
-                label={`Visitors per day from ${date(report().from)} to ${date(report().to)}`}
+                label={`Visitors per day from ${date(report().from)} to ${date(report().to)}, all and on each device`}
                 days={report().dailyVisitors.map(each => each.day)}
-                series={[
-                  {
-                    name: "Visitors",
-                    color: "var(--series-1)",
-                    values: report().dailyVisitors.map(each => each.people),
-                  },
-                ]}
+                series={visitorSeries(report().dailyVisitors)}
               />
             </section>
 
@@ -123,4 +136,24 @@ export function OverviewPage(props: { slug: string }) {
       </Report>
     </>
   )
+}
+
+/** Everyone, then a line for each device someone visited on. */
+function visitorSeries(days: Overview["dailyVisitors"]) {
+  const devices = byDevice(
+    [...new Set(days.flatMap(each => Object.keys(each.devices)))],
+    each => each,
+  )
+  return [
+    {
+      name: "All",
+      color: "var(--series-1)",
+      values: days.map(each => each.people),
+    },
+    ...devices.map(device => ({
+      name: deviceName(device),
+      color: deviceColor(device),
+      values: days.map(each => each.devices[device] ?? 0),
+    })),
+  ]
 }
