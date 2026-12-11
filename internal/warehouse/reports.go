@@ -501,7 +501,8 @@ type FunnelStep struct {
 	People int64  `json:"people"`
 	// Everyone is who did this step in the range at all, whether or not an earlier step is known.
 	Everyone int64 `json:"everyone"`
-	// MedianSeconds is how long the step took from the one before.
+	// MedianSeconds is how long the step took from the one before, among the people who took it with another event:
+	// one event that is both steps took no time and says nothing about how long the step takes.
 	MedianSeconds *float64 `json:"medianSeconds"`
 }
 
@@ -513,7 +514,7 @@ func (w *Warehouse) Funnel(ctx context.Context, funnel domain.Funnel, r Range) (
 		condition, conditionArgs := stepCondition(step)
 		waited := "NULL::DOUBLE"
 		if i > 0 {
-			waited = fmt.Sprintf("(SELECT median(epoch(reached - prior)) FROM s%d)", i)
+			waited = fmt.Sprintf("(SELECT median(epoch(reached - prior)) FROM s%d WHERE reached_id <> prior_id)", i)
 		}
 		parts = append(parts, fmt.Sprintf(`
 			SELECT %d AS n, (SELECT count(*) FROM s%d),
@@ -537,7 +538,8 @@ func (w *Warehouse) Funnel(ctx context.Context, funnel domain.Funnel, r Range) (
 	return found, nil
 }
 
-// funnelSteps is one CTE per step: who reached it and when, starting with their first entry in the range.
+// funnelSteps is one CTE per step: who reached it, when and with which event, starting with their first entry in the
+// range. Of events at the same moment the lowest ID reaches the step, so an event that is in two steps reaches both.
 func funnelSteps(funnel domain.Funnel, r Range) (string, []any) {
 	var ctes []string
 	var args []any
@@ -545,17 +547,19 @@ func funnelSteps(funnel domain.Funnel, r Range) (string, []any) {
 		condition, conditionArgs := stepCondition(step)
 		if i == 0 {
 			ctes = append(ctes, `s0 AS MATERIALIZED (
-				SELECT e.person, min(e."time") AS entered, min(e."time") AS reached, min(e."time") AS prior
+				SELECT e.person, min(e."time") AS entered, min(e."time") AS reached, min(e."time") AS prior,
+				  arg_min(e.id, (e."time", e.id)) AS reached_id, arg_min(e.id, (e."time", e.id)) AS prior_id
 				FROM activity AS e WHERE `+condition+` AND e."time" >= ? AND e."time" < ? GROUP BY e.person)`)
 			args = append(args, conditionArgs...)
 			args = append(args, r.From, r.end())
 			continue
 		}
 		ctes = append(ctes, fmt.Sprintf(`s%d AS MATERIALIZED (
-			SELECT s.person, s.entered, min(e."time") AS reached, s.reached AS prior
+			SELECT s.person, s.entered, min(e."time") AS reached, s.reached AS prior,
+			  arg_min(e.id, (e."time", e.id)) AS reached_id, s.reached_id AS prior_id
 			FROM s%d AS s JOIN activity AS e ON e.person = s.person
 			WHERE %s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
-			GROUP BY s.person, s.entered, s.reached)`, i, i-1, condition))
+			GROUP BY s.person, s.entered, s.reached, s.reached_id)`, i, i-1, condition))
 		args = append(args, conditionArgs...)
 		args = append(args, funnel.WindowDays)
 	}

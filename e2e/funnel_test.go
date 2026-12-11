@@ -21,9 +21,10 @@ const config = `{
 
 type funnel struct {
 	Steps []struct {
-		Label    string
-		People   int
-		Everyone int
+		Label         string
+		People        int
+		Everyone      int
+		MedianSeconds *float64
 	}
 }
 
@@ -157,6 +158,45 @@ func TestFunnelKeepsOrderAndWindow(t *testing.T) {
 	}
 	expectJSON(t, "in order", s.funnel("from=2026-11-01&to=2026-11-30"), "[2,2,1,1]")
 	expectJSON(t, "outside the range and window", s.funnel("from=2025-11-01&to=2025-11-30"), "[1,0,0,0]")
+}
+
+// An event that is in two steps takes no time between them, so it says nothing about how long the step usually takes.
+func TestUsuallyTakesSkipsAnEventInTwoSteps(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	s.adminWith(`{"visitEvents": ["page_viewed"], "activeEvents": ["played"], "funnels": [{"id": "main",
+	  "name": "First visit to paid", "windowDays": 30, "steps": [
+	    {"label": "Came", "events": ["page_viewed", "app_opened", "signed_up"]},
+	    {"label": "Got the app", "events": ["download_started", "app_opened", "signed_up"]},
+	    {"label": "Signed up", "events": ["signed_up"]}
+	  ]}]}`, "config", "--project", "shop")
+	s.events(s.web,
+		visit("visitor-1", "2026-11-02T10:00:00Z", "https://shop.test/", ""),
+		object{"name": "download_started", "visitor": "visitor-1", "time": "2026-11-02T12:00:00Z"},
+		visit("visitor-2", "2026-11-02T10:00:00Z", "https://shop.test/", ""),
+		object{"name": "download_started", "visitor": "visitor-2", "time": "2026-11-02T14:00:00Z"},
+	)
+	// Opening the app is both coming and getting the app.
+	s.events(s.app,
+		object{"name": "app_opened", "install": "install-1", "time": "2026-11-02T10:00:00Z"},
+		object{"name": "app_opened", "install": "install-2", "time": "2026-11-02T11:00:00Z"},
+		object{"name": "app_opened", "install": "install-3", "time": "2026-11-02T12:00:00Z"},
+	)
+	s.events(s.backend,
+		object{"name": "signed_up", "account": "a1", "install": "install-1", "time": "2026-11-03T10:00:00Z"},
+		// Signing up is all three steps at once.
+		object{"name": "signed_up", "account": "a2", "time": "2026-11-03T10:00:00Z"},
+	)
+	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	var people []int
+	var medians []*float64
+	for _, step := range steps {
+		people = append(people, step.People)
+		medians = append(medians, step.MedianSeconds)
+	}
+	expectJSON(t, "everyone still counts", people, "[6,6,2]")
+	expectJSON(t, "from the visit to the download, then from opening the app to signing up", medians,
+		"[null,10800,86400]")
 }
 
 // Two accounts on one phone stay two people, and the phone follows the last one.
