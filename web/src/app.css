@@ -714,6 +714,75 @@ tfoot th {
   color: var(--secondary);
 }
 
+/* An origin that opens, and the links people came by under it. Names line up whether or not their row opens. */
+.attribution tbody th {
+  padding-left: 18px;
+}
+
+/* As wide open as closed, so that opening a row moves no column. */
+.attribution thead th:first-child {
+  width: 38%;
+  min-width: 190px;
+  padding-left: 18px;
+}
+
+.opener {
+  display: block;
+  width: calc(100% + 18px);
+  margin: -8px 0 -8px -18px;
+  padding: 8px 0 8px 18px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.opener:focus-visible {
+  outline-offset: -2px;
+}
+
+.opener::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 9px 2px -15px;
+  border: solid var(--secondary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  transition: transform 150ms;
+}
+
+.opener[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.opener:hover {
+  color: var(--accent);
+}
+
+.attribution .came-by th {
+  padding-left: 36px;
+  font-weight: 450;
+  overflow-wrap: anywhere;
+}
+
+.came-by td {
+  color: var(--secondary);
+}
+
+.came-by td[colspan] {
+  padding-left: 36px;
+}
+
+.part + .part::before {
+  content: " · ";
+  color: var(--secondary);
+}
+
 .n {
   text-align: right;
 }
@@ -1046,6 +1115,7 @@ tfoot th {
 
 @media (pointer: coarse) {
   .button,
+  .opener,
   .side nav a,
   .side .link,
   .segments button,

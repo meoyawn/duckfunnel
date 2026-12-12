@@ -204,7 +204,8 @@ func (s *Server) addTools(server *mcp.Server) {
 	mcp.AddTool(server, reader("funnel", "Funnel",
 		"How many of the people who entered in a range reached each step, and how long it took."), s.toolFunnel)
 	mcp.AddTool(server, reader("attribution", "Attribution",
-		"The funnel split by where people first came from, with what they paid."), s.toolAttribution)
+		"The funnel split by where people first came from, with what they paid, and each origin by link: the site it was "+
+			"on and the labels it carried."), s.toolAttribution)
 	mcp.AddTool(server, reader("active", "Active people",
 		"DAU, WAU (7 days) and MAU (28 days) per day, and per surface, operating system and device."), s.toolActive)
 	mcp.AddTool(server, reader("retention", "Retention",

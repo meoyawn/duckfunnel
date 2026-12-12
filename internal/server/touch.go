@@ -47,7 +47,7 @@ var hosts = map[string]string{
 	"producthunt.com": channelSocial, "lobste.rs": channelSocial, "whatsapp.com": channelSocial,
 
 	"mail.google.com": channelEmail, "outlook.live.com": channelEmail, "mail.yahoo.com": channelEmail,
-	"mail.proton.me": channelEmail,
+	"mail.proton.me": channelEmail, "com.google.android.gm": channelEmail,
 }
 
 // detours are places people pass through on the way back to the site, not places they come from.

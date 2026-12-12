@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"syscall"
@@ -37,6 +38,14 @@ type attribution struct {
 			Amount   int
 		}
 	}
+}
+
+// linked is the same report with the links behind each origin, in the server's own words.
+type linked struct {
+	Rows []struct {
+		Origin string            `json:"origin"`
+		Links  []json.RawMessage `json:"links"`
+	} `json:"rows"`
 }
 
 // shop is a project with the clients a product has, and its owner. Its app's events are dated, so the app is a server
@@ -246,6 +255,7 @@ func TestChannels(t *testing.T) {
 		{"https://shop.test/", "https://chatgpt.com/", "ai"},
 		{"https://shop.test/", "https://gemini.google.com/app", "ai"},
 		{"https://shop.test/", "https://mail.google.com/", "email"},
+		{"https://shop.test/", "android-app://com.google.android.gm/", "email"},
 		{"https://shop.test/?utm_source=partner", "", "campaign"},
 		{"https://shop.test/", "https://blog.example.org/post", "referral"},
 	} {
@@ -260,8 +270,67 @@ func TestChannels(t *testing.T) {
 	for _, row := range read[attribution](s.owner, "/api/projects/shop/attribution?by=channel&"+november).Rows {
 		got[row.Origin] = row.People[0]
 	}
-	expectJSON(t, "channels", got, `{"ai":2,"campaign":1,"direct":1,"email":1,"paid search":1,"paid social":1,`+
+	expectJSON(t, "channels", got, `{"ai":2,"campaign":1,"direct":1,"email":2,"paid search":1,"paid social":1,`+
 		`"referral":1,"search":2,"video":1}`)
+}
+
+// Behind each origin are the links people came by, with how far they got and what they paid.
+func TestAttributionLinks(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	const letter = "https://shop.test/?utm_source=news&utm_medium=email&utm_campaign=launch&utm_content="
+	for i, each := range []struct{ page, referrer string }{
+		{"https://shop.test/", "https://blog.example.org/post"},
+		{"https://shop.test/", "https://blog.example.org/another"},
+		{"https://shop.test/", "https://github.com/"},
+		// One email, whichever mail app it was opened in, and another one.
+		{letter + "a", ""},
+		{letter + "a", "https://mail.google.com/"},
+		{letter + "b", ""},
+		// A labeled link still says which site it was on.
+		{"https://shop.test/?utm_source=maker", "https://news.ycombinator.com/"},
+		{"https://shop.test/", ""},
+	} {
+		s.events(s.web, visit(fmt.Sprintf("v%d", i), "2026-11-01T10:00:00Z", each.page, each.referrer))
+	}
+	s.events(s.backend,
+		object{"name": "signed_up", "visitor": "v2", "account": "a2", "time": "2026-11-02T10:00:00Z"},
+		object{"name": "paid", "account": "a2", "amount": 900, "currency": "usd", "time": "2026-11-03T10:00:00Z"},
+		object{"name": "paid", "account": "a2", "amount": 100, "currency": "eur", "time": "2026-11-04T10:00:00Z"},
+	)
+	expectJSON(t, "by channel", s.links("channel"), `{`+
+		`"direct":[{"channel":"direct","people":[1,0,0,0],"revenue":[]}],`+
+		`"email":[`+
+		`{"channel":"email","source":"news","medium":"email","campaign":"launch","content":"a",`+
+		`"people":[2,0,0,0],"revenue":[]},`+
+		`{"channel":"email","source":"news","medium":"email","campaign":"launch","content":"b",`+
+		`"people":[1,0,0,0],"revenue":[]}],`+
+		`"referral":[`+
+		`{"channel":"referral","referrer":"blog.example.org","people":[2,0,0,0],"revenue":[]},`+
+		`{"channel":"referral","referrer":"github.com","people":[1,0,0,0],`+
+		`"revenue":[{"currency":"usd","amount":900},{"currency":"eur","amount":100}]}],`+
+		`"social":[{"channel":"social","referrer":"news.ycombinator.com","source":"maker",`+
+		`"people":[1,0,0,0],"revenue":[]}]}`)
+	expectJSON(t, "by campaign", len(s.links("campaign")["launch"]), "2")
+
+	// Only the links that brought the most are sent.
+	for i := range 60 {
+		s.events(s.web, visit(fmt.Sprintf("w%d", i), "2026-11-01T10:00:00Z", "https://shop.test/",
+			fmt.Sprintf("https://site-%d.example/", i)))
+	}
+	links := s.links("channel")["referral"]
+	expect(t, "how many links", len(links), 50)
+	expectJSON(t, "the first of them", links[0],
+		`{"channel":"referral","referrer":"blog.example.org","people":[2,0,0,0],"revenue":[]}`)
+}
+
+func (s *shop) links(by string) map[string][]json.RawMessage {
+	s.t.Helper()
+	found := map[string][]json.RawMessage{}
+	for _, row := range read[linked](s.owner, "/api/projects/shop/attribution?by="+by+"&"+november).Rows {
+		found[row.Origin] = row.Links
+	}
+	return found
 }
 
 // A person on two devices is one active person, in every window.

@@ -11,7 +11,8 @@ dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
 - **Funnels** across clients, with how long each step takes
 - **Phone, tablet or desktop**: visitors and active people by device, per day too
 - **Attribution** by channel, source, campaign, referrer, first page, country, the app's operating
-  system and the first device, down to revenue
+  system and the first device, down to revenue; each opens into the links people came by: the site a
+  link was on, and its labels
 - **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface, operating
   system and device
 - **Online now**: who has the website or the app in front of them, and on which device and system

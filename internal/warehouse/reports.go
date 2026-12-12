@@ -17,6 +17,7 @@ const (
 	day         = 24 * time.Hour
 	dateFormat  = "2006-01-02"
 	maxRows     = 500
+	maxLinks    = 50
 )
 
 // Range is whole UTC days, both ends included.
@@ -566,75 +567,131 @@ func funnelSteps(funnel domain.Funnel, r Range) (string, []any) {
 	return "WITH " + strings.Join(ctes, ",\n"), args
 }
 
-// AttributionRow is one origin: how far its people got, and what they paid.
+// AttributionRow is one origin: how far its people got, what they paid, and the links they came by.
 type AttributionRow struct {
 	Origin  string  `json:"origin"`
 	People  []int64 `json:"people"`
 	Revenue []Money `json:"revenue"`
+	// Links are the ones that brought the most people, so they can add up to fewer than the origin has.
+	Links []AttributionLink `json:"links"`
 }
 
-// Attribution splits a funnel by where its people first came from.
+// AttributionLink is one way people first came: the site the link was on, and the labels it carried.
+type AttributionLink struct {
+	Touch
+
+	People  []int64 `json:"people"`
+	Revenue []Money `json:"revenue"`
+}
+
+// linkColumns are what tells one link from another, in the order fields lists them.
+const linkColumns = "channel, referrer, source, medium, campaign, term, content"
+
+func (t *Touch) fields() []any {
+	return []any{&t.Channel, &t.Referrer, &t.Source, &t.Medium, &t.Campaign, &t.Term, &t.Content}
+}
+
+// Attribution splits a funnel by where its people first came from, and each origin by link.
 //
 // Revenue is all that these people ever paid, so a range's origins keep growing as their people renew.
 func (w *Warehouse) Attribution(
 	ctx context.Context, funnel domain.Funnel, by Breakdown, r Range,
 ) ([]AttributionRow, error) {
 	with, args := funnelSteps(funnel, r)
-	columns := make([]string, 0, len(funnel.Steps))
-	joins := make([]string, 0, len(funnel.Steps))
+	// A labeled link in an email is the same link whichever mail app it was opened in.
+	with += `, i AS (` + by.firsts() + `), came AS (
+		SELECT s0.person, coalesce(` + by.column() + `, '') AS origin, coalesce(p.channel, '') AS channel,
+		  CASE WHEN p.channel = 'email' AND p.utm_source IS NOT NULL THEN '' ELSE coalesce(p.referrer, '') END AS referrer,
+		  coalesce(p.utm_source, '') AS source, coalesce(p.utm_medium, '') AS medium,
+		  coalesce(p.utm_campaign, '') AS campaign, coalesce(p.utm_term, '') AS term,
+		  coalesce(p.utm_content, '') AS content
+		FROM s0 LEFT JOIN people AS p ON p.id = s0.person LEFT JOIN i ON i.person = s0.person)`
+	columns, joins := make([]string, len(funnel.Steps)), make([]string, len(funnel.Steps))
 	for i := range funnel.Steps {
-		columns = append(columns, fmt.Sprintf("count(s%d.person)", i))
-		if i > 0 {
-			joins = append(joins, fmt.Sprintf("LEFT JOIN s%d ON s%d.person = s0.person", i, i))
-		}
+		columns[i] = fmt.Sprintf("count(s%d.person)", i)
+		joins[i] = fmt.Sprintf("LEFT JOIN s%d ON s%d.person = came.person", i, i)
 	}
-	origin := "coalesce(" + by.column() + ", '')"
-	with += `, i AS (` + by.firsts() + `)`
-	query := with + `
-		SELECT ` + origin + `, ` + strings.Join(columns, ", ") + `
-		FROM s0 LEFT JOIN people AS p ON p.id = s0.person LEFT JOIN i ON i.person = s0.person
-		` + strings.Join(joins, " ") + `
-		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`
-	found, err := collect(ctx, w.db, query, append(slices.Clip(args), maxRows),
-		func(rows *sql.Rows, each *AttributionRow) error {
-			each.People, each.Revenue = make([]int64, len(funnel.Steps)), []Money{}
-			into := []any{&each.Origin}
-			for i := range each.People {
-				into = append(into, &each.People[i])
-			}
-			return rows.Scan(into...)
+	counts, from := strings.Join(columns, ", "), " FROM came "+strings.Join(joins, " ")
+	found, err := collect(ctx, w.db, with+`
+		SELECT origin, `+counts+from+` GROUP BY origin ORDER BY 2 DESC, 1 LIMIT ?`,
+		append(slices.Clip(args), maxRows), func(rows *sql.Rows, each *AttributionRow) error {
+			each.People, each.Revenue, each.Links = make([]int64, len(funnel.Steps)), []Money{}, []AttributionLink{}
+			return rows.Scan(append([]any{&each.Origin}, pointers(each.People)...)...)
 		})
 	if err != nil {
 		return nil, fmt.Errorf("attribution: %w", err)
 	}
-	return found, w.addRevenue(ctx, with, args, origin, found)
+	at := map[string]*AttributionRow{}
+	for i := range found {
+		at[found[i].Origin] = &found[i]
+	}
+	type row struct {
+		origin string
+		link   AttributionLink
+	}
+	links, err := collect(ctx, w.db, with+`
+		SELECT origin, `+linkColumns+`, `+counts+from+` GROUP BY origin, `+linkColumns+`
+		QUALIFY row_number() OVER (PARTITION BY origin ORDER BY count(s0.person) DESC, `+linkColumns+`) <= ?
+		ORDER BY count(s0.person) DESC, `+linkColumns,
+		append(slices.Clip(args), maxLinks), func(rows *sql.Rows, each *row) error {
+			each.link.People, each.link.Revenue = make([]int64, len(funnel.Steps)), []Money{}
+			into := append([]any{&each.origin}, each.link.fields()...)
+			return rows.Scan(append(into, pointers(each.link.People)...)...)
+		})
+	if err != nil {
+		return nil, fmt.Errorf("attribution links: %w", err)
+	}
+	for _, each := range links {
+		if origin, ok := at[each.origin]; ok {
+			origin.Links = append(origin.Links, each.link)
+		}
+	}
+	return found, w.addRevenue(ctx, with, args, at)
 }
 
-func (w *Warehouse) addRevenue(
-	ctx context.Context, with string, args []any, origin string, into []AttributionRow,
-) error {
+func pointers(values []int64) []any {
+	all := make([]any, len(values))
+	for i := range values {
+		all[i] = &values[i]
+	}
+	return all
+}
+
+// addRevenue gives each origin, and each of its links, what their people paid.
+func (w *Warehouse) addRevenue(ctx context.Context, with string, args []any, into map[string]*AttributionRow) error {
 	type paid struct {
 		origin string
+		whole  bool
+		touch  Touch
 		money  Money
 	}
 	found, err := collect(ctx, w.db, with+`
-		SELECT `+origin+`, a.currency, sum(a.amount)::BIGINT
-		FROM s0 LEFT JOIN people AS p ON p.id = s0.person LEFT JOIN i ON i.person = s0.person
-		  JOIN activity AS a ON a.person = s0.person
-		WHERE a.amount IS NOT NULL GROUP BY 1, 2 ORDER BY 3 DESC, 2`, args,
+		SELECT origin, grouping(channel) = 1, coalesce(channel, ''), coalesce(referrer, ''), coalesce(source, ''),
+		  coalesce(medium, ''), coalesce(campaign, ''), coalesce(term, ''), coalesce(content, ''),
+		  currency, sum(amount)::BIGINT
+		FROM (SELECT came.*, a.currency, a.amount FROM came JOIN activity AS a ON a.person = came.person
+		  WHERE a.amount IS NOT NULL)
+		GROUP BY GROUPING SETS ((origin, currency), (origin, `+linkColumns+`, currency)) ORDER BY 11 DESC, 10`, args,
 		func(rows *sql.Rows, each *paid) error {
-			return rows.Scan(&each.origin, &each.money.Currency, &each.money.Amount)
+			fields := append([]any{&each.origin, &each.whole}, each.touch.fields()...)
+			return rows.Scan(append(fields, &each.money.Currency, &each.money.Amount)...)
 		})
 	if err != nil {
 		return fmt.Errorf("attribution revenue: %w", err)
 	}
-	at := map[string]int{}
-	for i := range into {
-		at[into[i].Origin] = i
-	}
 	for _, each := range found {
-		if i, ok := at[each.origin]; ok {
-			into[i].Revenue = append(into[i].Revenue, each.money)
+		origin, ok := into[each.origin]
+		if !ok {
+			continue
+		}
+		if each.whole {
+			origin.Revenue = append(origin.Revenue, each.money)
+			continue
+		}
+		for i := range origin.Links {
+			if link := &origin.Links[i]; link.Touch == each.touch {
+				link.Revenue = append(link.Revenue, each.money)
+			}
 		}
 	}
 	return nil

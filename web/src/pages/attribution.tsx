@@ -1,5 +1,11 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { type Attribution, type Config, get } from "../api.ts"
+import {
+  type Attribution,
+  type AttributionLink,
+  type Config,
+  get,
+  type Money,
+} from "../api.ts"
 import { deviceName, exact, moneys, percent, systemName } from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { Empty, Report } from "../ui.tsx"
@@ -26,9 +32,106 @@ function origin(by: string, value: string) {
   return value
 }
 
+/** What a link can say about itself, the most telling first. */
+const PARTS = [
+  ["referrer", ""],
+  ["source", "source"],
+  ["campaign", "campaign"],
+  ["content", "content"],
+  ["term", "term"],
+  ["medium", "medium"],
+] as const
+
+/** What a link says that the row it is under, and the parts before, do not. */
+function parts(link: AttributionLink, under: string) {
+  const said = new Set([under])
+  return PARTS.flatMap(([key, label]) => {
+    const value = link[key]
+    if (!value || said.has(value)) return []
+    said.add(value)
+    return [{ key, label, value }]
+  })
+}
+
+type Row = Attribution["rows"][number]
+
+const opens = (row: Row) =>
+  row.links.some(link => parts(link, row.origin).length > 0)
+
+/** People the server left out: it sends only the links that brought the most. */
+const unlisted = (row: Row) =>
+  row.links.reduce(
+    (left, link) => left - (link.people[0] ?? 0),
+    row.people[0] ?? 0,
+  )
+
+/** The most people any row starts with: the bars' full width. */
+const most = (report: Attribution) =>
+  Math.max(...report.rows.map(each => each.people[0] ?? 0))
+
+function Link(props: { link: AttributionLink; under: string }) {
+  const said = () => parts(props.link, props.under)
+  const channel = () =>
+    props.link.channel === props.under ? "" : props.link.channel
+  return (
+    <Show
+      when={said().length > 0}
+      fallback={<span class="unknown">{channel() || "not known"}</span>}
+    >
+      <For each={said()}>
+        {(part, i) => (
+          <span class="part">
+            <Show
+              when={i() > 0 || !["referrer", "source"].includes(part.key)}
+            >
+              <span class="sub">{part.label} </span>
+            </Show>
+            {part.value}
+          </span>
+        )}
+      </For>
+    </Show>
+  )
+}
+
+function Numbers(props: { people: number[]; revenue: Money[]; most: number }) {
+  return (
+    <>
+      <For each={props.people}>
+        {(people, i) => (
+          <td class="n">
+            <Show when={i() === 0} fallback={exact(people)}>
+              <span class="meter">
+                <i style={{ width: `${(people / props.most) * 100}%` }} />
+              </span>
+              {exact(people)}
+            </Show>
+          </td>
+        )}
+      </For>
+      <td class="n">
+        {percent(props.people.at(-1) ?? 0, props.people[0] ?? 0)}
+      </td>
+      <td class="n strong">{moneys(props.revenue)}</td>
+    </>
+  )
+}
+
 export function AttributionPage(props: { slug: string; config: Config }) {
   const [by, setBy] = createSignal<string>("channel")
   const [chosen, setChosen] = createSignal("")
+  const [opened, setOpened] = createSignal<string[]>([])
+  function toggle(origin: string) {
+    setOpened(all =>
+      all.includes(origin)
+        ? all.filter(each => each !== origin)
+        : [...all, origin],
+    )
+  }
+  function split(value: string) {
+    setOpened([])
+    setBy(value)
+  }
   const id = () => chosen() || props.config.funnels[0]?.id || ""
   const data = createMemo(() =>
     get<Attribution>(
@@ -44,7 +147,7 @@ export function AttributionPage(props: { slug: string; config: Config }) {
           By
           <select
             value={by()}
-            onChange={event => setBy(event.currentTarget.value)}
+            onChange={event => split(event.currentTarget.value)}
           >
             <For each={BREAKDOWNS}>
               {([value, name]) => <option value={value}>{name}</option>}
@@ -95,42 +198,68 @@ export function AttributionPage(props: { slug: string; config: Config }) {
                   </thead>
                   <tbody>
                     <For each={report().rows}>
-                      {row => (
-                        <tr>
-                          <th scope="row">
-                            <Show
-                              when={row.origin}
-                              fallback={
-                                <span class="unknown">
-                                  {report().by === "os" ? "no app yet" : "not known"}
-                                </span>
-                              }
-                            >
-                              {origin(report().by, row.origin)}
-                            </Show>
-                          </th>
-                          <For each={row.people}>
-                            {(people, i) => (
-                              <td class="n">
-                                <Show when={i() === 0} fallback={exact(people)}>
-                                  <span class="meter">
-                                    <i
-                                      style={{
-                                        width: `${(people / Math.max(...report().rows.map(each => each.people[0] ?? 0))) * 100}%`,
-                                      }}
-                                    />
-                                  </span>
-                                  {exact(people)}
+                      {row => {
+                        const open = () =>
+                          opens(row) && opened().includes(row.origin)
+                        const name = () => (
+                          <Show
+                            when={row.origin}
+                            fallback={
+                              <span class="unknown">
+                                {report().by === "os" ? "no app yet" : "not known"}
+                              </span>
+                            }
+                          >
+                            {origin(report().by, row.origin)}
+                          </Show>
+                        )
+                        return (
+                          <>
+                            <tr>
+                              <th scope="row">
+                                <Show when={opens(row)} fallback={name()}>
+                                  <button
+                                    type="button"
+                                    class="opener"
+                                    aria-expanded={open() ? "true" : "false"}
+                                    onClick={() => toggle(row.origin)}
+                                  >
+                                    {name()}
+                                  </button>
                                 </Show>
-                              </td>
-                            )}
-                          </For>
-                          <td class="n">
-                            {percent(row.people.at(-1) ?? 0, row.people[0] ?? 0)}
-                          </td>
-                          <td class="n strong">{moneys(row.revenue)}</td>
-                        </tr>
-                      )}
+                              </th>
+                              <Numbers
+                                people={row.people}
+                                revenue={row.revenue}
+                                most={most(report())}
+                              />
+                            </tr>
+                            <Show when={open()}>
+                              <For each={row.links}>
+                                {link => (
+                                  <tr class="came-by">
+                                    <th scope="row">
+                                      <Link link={link} under={row.origin} />
+                                    </th>
+                                    <Numbers
+                                      people={link.people}
+                                      revenue={link.revenue}
+                                      most={most(report())}
+                                    />
+                                  </tr>
+                                )}
+                              </For>
+                              <Show when={unlisted(row) > 0}>
+                                <tr class="came-by">
+                                  <td colspan={report().steps.length + 3}>
+                                    {exact(unlisted(row))} more by other links
+                                  </td>
+                                </tr>
+                              </Show>
+                            </Show>
+                          </>
+                        )
+                      }}
                     </For>
                   </tbody>
                 </table>
@@ -138,7 +267,8 @@ export function AttributionPage(props: { slug: string; config: Config }) {
               <p class="hint">
                 A person counts for the first visit we know of, even one before
                 these days. “Paid so far” is everything they have paid to date,
-                refunds taken off.
+                refunds taken off. Search engines don’t pass on what was
+                searched for.
               </p>
             </section>
           </Show>

@@ -173,6 +173,11 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 			t.Errorf("%s: %s", tool, text)
 		}
 	}
+	s.events(s.web, visit("v1", time.Now().UTC().Format(time.RFC3339), "https://shop.test/", "https://github.com/"))
+	text, failed := call(t, agent, "attribution", object{})
+	expect(t, "attribution is refused", failed, false)
+	expectJSON(t, "the links behind each origin", parse[linked](t, []byte(text)).Rows, `[{"origin":"referral",`+
+		`"links":[{"channel":"referral","people":[1,0,0,0],"referrer":"github.com","revenue":[]}]}]`)
 
 	refreshed := s.form("/oauth/token",
 		url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.Refresh}, "client_id": {client}})

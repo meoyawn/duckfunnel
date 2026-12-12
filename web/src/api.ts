@@ -97,7 +97,25 @@ export type Attribution = {
   funnel: string
   by: string
   steps: string[]
-  rows: { origin: string; people: number[]; revenue: Money[] }[]
+  rows: {
+    origin: string
+    people: number[]
+    revenue: Money[]
+    links: AttributionLink[]
+  }[]
+}
+
+/** One way people first came: the site a link was on, and the labels it carried. */
+export type AttributionLink = {
+  channel?: string
+  referrer?: string
+  source?: string
+  medium?: string
+  campaign?: string
+  term?: string
+  content?: string
+  people: number[]
+  revenue: Money[]
 }
 
 export type ActiveReport = {
