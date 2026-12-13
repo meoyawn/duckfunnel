@@ -50,7 +50,11 @@ There are no email addresses, account IDs or device IDs here.`
 
 func (s *Server) routeMCP(mux *http.ServeMux) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "duckfunnel", Title: "duckfunnel", Version: "1"},
-		&mcp.ServerOptions{Instructions: instructions, Capabilities: &mcp.ServerCapabilities{}})
+		&mcp.ServerOptions{Instructions: instructions, Capabilities: &mcp.ServerCapabilities{
+			// The tools never change while it runs. Said otherwise, as the SDK does when this is left out, agents
+			// hold a stream open to hear of it, and that keeps the server from stopping.
+			Tools: &mcp.ToolCapabilities{ListChanged: false},
+		}})
 	s.addTools(server)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{

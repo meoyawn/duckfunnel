@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -296,6 +298,51 @@ func TestAgentSQL(t *testing.T) {
 	}
 	rows, _ = query(t, agent, "SELECT i FROM range(5000) AS r(i)")
 	expect(t, "rows of a long answer", len(parse[[][]int](t, []byte(rows))), 1000)
+}
+
+// Claude Code asks to hear when the tools change, and would hold its stream open for as long as it runs.
+func TestStopsWhileAnAgentListens(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	_, token := s.owner.connect()
+	const version, method = "2026-07-28", "subscriptions/listen"
+	body, err := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": method, "params": object{
+		"notifications": object{"toolsListChanged": true},
+		"_meta": object{
+			mcp.MetaKeyProtocolVersion:    version,
+			mcp.MetaKeyClientInfo:         object{"name": "e2e", "version": "1"},
+			mcp.MetaKeyClientCapabilities: object{},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.address+"/mcp",
+		bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = http.Header{
+		"Content-Type": {"application/json"}, "Accept": {"application/json, text/event-stream"},
+		"Mcp-Protocol-Version": {version}, "Mcp-Method": {method},
+	}
+	agent := &http.Client{Transport: bearer{token.Access}}
+	response, err := agent.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	expect(t, "listening", response.StatusCode, http.StatusOK)
+
+	asked := time.Now()
+	s.stop(syscall.SIGTERM)
+	took := time.Since(asked)
+	expect(t, "exit code", s.process.ProcessState.ExitCode(), 0)
+	// Caddy holds requests for ten seconds while the server restarts.
+	if took > 5*time.Second {
+		t.Errorf("stopping took %s", took)
+	}
+	s.start()
 }
 
 // A forgotten person is gone from what agents read, at once.
