@@ -1,6 +1,12 @@
 import { For, Show } from "solid-js"
 import type { DeviceShare } from "./api.ts"
-import { byDevice, deviceName, number, percent } from "./format.ts"
+import {
+  byDevice,
+  deviceColor,
+  deviceName,
+  number,
+  percent,
+} from "./format.ts"
 
 /** Phones, tablets and computers side by side: who visited on each, and who is active on each. */
 export const DeviceTable = (props: {
@@ -29,20 +35,37 @@ export const DeviceTable = (props: {
               {row => (
                 <tr>
                   <th scope="row">
-                    <Show
-                      when={row.device}
-                      fallback={<span class="unknown">Not known</span>}
-                    >
-                      {deviceName(row.device)}
-                    </Show>
+                    <span class="device-name">
+                      <i
+                        class="swatch"
+                        style={{ background: deviceColor(row.device) }}
+                        aria-hidden="true"
+                      />
+                      <Show
+                        when={row.device}
+                        fallback={<span class="unknown">Not known</span>}
+                      >
+                        {deviceName(row.device)}
+                      </Show>
+                    </span>
                   </th>
                   <td class="n">{number(row.visitors)}</td>
                   <td class="n">
-                    <Share part={row.visitors} of={props.visitors} most={most("visitors")} />
+                    <Share
+                      part={row.visitors}
+                      of={props.visitors}
+                      most={most("visitors")}
+                      color={deviceColor(row.device)}
+                    />
                   </td>
                   <td class="n">{number(row.mau)}</td>
                   <td class="n">
-                    <Share part={row.mau} of={props.active} most={most("mau")} />
+                    <Share
+                      part={row.mau}
+                      of={props.active}
+                      most={most("mau")}
+                      color={deviceColor(row.device)}
+                    />
                   </td>
                 </tr>
               )}
@@ -59,13 +82,23 @@ export const DeviceTable = (props: {
   )
 }
 
-const Share = (props: { part: number; of: number; most: number }) => (
-  <>
+const Share = (props: {
+  part: number
+  of: number
+  most: number
+  color: string
+}) => (
+  <span class="share-pair">
     <span class="meter">
-      <i style={{ width: `${(props.part / props.most) * 100}%` }} />
+      <i
+        style={{
+          width: `${(props.part / props.most) * 100}%`,
+          background: props.color,
+        }}
+      />
     </span>
     <span class="share">{percent(props.part, props.of)}</span>
-  </>
+  </span>
 )
 
 /** People per device, in a line. */

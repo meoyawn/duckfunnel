@@ -1,96 +1,88 @@
 # duckfunnel
 
-Product analytics in one binary: who came, from where, who signed up, who paid, who came back.
+Single-binary product analytics server.
 
-It follows one person through a website, an app and a backend, so a funnel can start with a first
-visit and end with a payment, and a campaign is measured in money. Events are kept in
-[DuckDB](https://duckdb.org); the project's settings, clients and team in SQLite.
-The same binary takes events, serves the
-dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
+One Go binary, [DuckDB](https://duckdb.org) for events, SQLite for settings and team, zero external services. Tracks one person across your website, apps, and backend — from first visit to payment — with an embedded dashboard, HTTP API, live presence, and OAuth [MCP](https://modelcontextprotocol.io) server.
 
-- **Funnels** across clients, with how long each step takes
-- **Phone, tablet or desktop**: visitors and active people by device, per day too
-- **Attribution** by channel, source, campaign, referrer, first page, country, the app's operating
-  system and the first device, down to revenue; each opens into the links people came by: the site a
-  link was on, and its labels
-- **DAU, WAU and MAU**, each person counted once wherever they are active, and per surface, operating
-  system and device
-- **Online now**: who has the website or the app in front of them, and on which device and system
-- **Retention** by week
-- **One installation, one project**, with its own name, logo (SVG), database, clients and team
-- **An owner key** your password manager fills; **invite links and passkeys** for a team, and not a
-  passkey prompt in sight until someone has one
-- **MCP** with OAuth: ready-made reports, and read-only SQL on a copy of the events
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+  <img alt="duckfunnel overview showing live online users, visitors, active users, revenue, daily traffic by device, and a visit-to-paid funnel" src="docs/dashboard.png">
+</picture>
 
-## Run
+## vs. self-hosted PostHog
 
-Download a binary from [releases](https://github.com/meoyawn/duckfunnel/releases) (Linux, amd64 and
-arm64; glibc 2.39 or newer), or build it: [mise](https://mise.jdx.dev) pins every tool, and
-`moon run :build` writes `.cache/duckfunnel`.
+| | [Self-hosted PostHog](https://posthog.com/docs/self-host) (minimum) | **duckfunnel** |
+| --- | --- | --- |
+| **CPU** | 4 vCPUs | 1 shared vCPU (`0%` idle) |
+| **RAM** | 16 GB | ~60–170 MB RSS (384 MB DuckDB cap) |
+| **Disk** | 30+ GB | 90 MB binary + DuckDB & SQLite files |
+| **Stack** | Docker Compose (ClickHouse, Kafka, Postgres, Redis, …) | 1 binary |
+
+## Features
+
+- **Single binary, embedded storage** — DuckDB for analytics events, SQLite for project settings, clients, and team, with nightly and `SIGUSR1` backups.
+- **Cross-client funnels** — follows one person across website, apps, and backend with conversion rates and median time between steps.
+- **Revenue attribution** — breaks down channel, source, campaign, referrer, landing page, country, OS, and device down to money paid, expanding into individual referring links.
+- **Active users & retention** — deduplicated DAU/WAU/MAU across surfaces, operating systems, and devices, plus weekly retention cohorts.
+- **Live presence** — in-memory `online now` count and per-surface/device breakdown without polluting the event stream.
+- **No SDK required** — one OpenAPI 3.2 contract ([api/openapi.yaml](api/openapi.yaml), also served at `/openapi.yaml`), with bot and app-store reviewer filtering built in.
+- **Simple auth** — one owner key for initial sign-in, invite links and passkeys for the team, one installation per project with custom name and SVG logo.
+- **AI-ready MCP server** — OAuth-protected `/mcp` endpoint with ready-made report tools and read-only DuckDB SQL on isolated snapshots.
+
+## Quick start
+
+Download a binary from [Releases](https://github.com/meoyawn/duckfunnel/releases) (Linux `amd64`/`arm64`, glibc 2.39+), or build from source with [mise](https://mise.jdx.dev) and `moon run :build` (writes `.cache/duckfunnel`).
 
 ```sh
 duckfunnel serve --data /var/lib/duckfunnel --base https://analytics.example.com --trust-proxy
-duckfunnel name --data /var/lib/duckfunnel --name Shop
+duckfunnel name  --data /var/lib/duckfunnel --name Fieldnotes
 duckfunnel owner --data /var/lib/duckfunnel
 ```
 
-It listens on `127.0.0.1:8790`; put a proxy with TLS in front of it. `owner` prints the owner key:
-sign in with it, and the rest is in the dashboard. Run again, it replaces the key, and ends the
-sessions, passkeys, tokens and unused invites the old one could have made. `--trust-proxy` reads
-callers' addresses, which rate limits and reviewer filtering use, from `X-Forwarded-For`. Every
-command but `serve` works while the server runs.
-
-Every night, and on `SIGUSR1`, it copies each database next to itself: `control.backup.sqlite` and
-`backups/events.duckdb`. Copy those elsewhere, not the live files.
+- Listens on `127.0.0.1:8790` (`--listen` to override); put a TLS reverse proxy in front.
+- `duckfunnel owner` prints the dashboard sign-in key; re-running rotates it and revokes existing sessions, passkeys, tokens, and unused invites.
+- `--trust-proxy` reads caller IPs from `X-Forwarded-For` for rate limits and reviewer filtering.
+- Every admin command (`name`, `owner`, `invite`, `sign-in`, `client`, `token`, `config`) works while `serve` is running.
+- Nightly and on `SIGUSR1`, writes `control.backup.sqlite` and `backups/events.duckdb` — copy those files, not the live databases.
 
 ## Send events
 
-Make a client for each part of the product, under Settings or with `duckfunnel client`. It gets an ID
-and a secret, and sends them as HTTP Basic credentials:
+Create a client under **Settings** or with `duckfunnel client --data /var/lib/duckfunnel --name web --kind server`. Send its ID and secret as HTTP Basic credentials:
 
 ```sh
 curl https://analytics.example.com/v1/in --user "$CLIENT_ID:$CLIENT_SECRET" --json '{
-  "events": [{"id": "1", "name": "page_viewed", "visitor": "v1", "url": "https://shop.example/?utm_source=news"}]
+  "events": [{
+    "id": "evt_1",
+    "name": "page_viewed",
+    "visitor": "v_1",
+    "url": "https://fieldnotes.example/?utm_source=newsletter"
+  }]
 }'
 ```
 
-There is no SDK. [api/openapi.yaml](api/openapi.yaml), which a server also has at `/openapi.yaml`,
-describes all of it; generate a client from it, for example with
-[oasmith](https://github.com/responsibleapi/oasmith):
+Generate a typed client from [api/openapi.yaml](api/openapi.yaml) (for example with [oasmith](https://github.com/responsibleapi/oasmith)):
 
 ```sh
-oasmith --openapi openapi.yaml --mode client --lang typescript --out src/gen/analytics
+oasmith --openapi api/openapi.yaml --mode client --lang typescript --out src/gen/analytics
 ```
 
-A **server** client keeps its secret, and may say who someone is and what they paid. A **public**
-client ships in an app, where anyone can read its secret: it sends only the events it is allowed to,
-for an install, at a limited rate.
+- **Server vs. public clients** — a `server` client keeps its secret and may send user identities and revenue; a `public` client ships in an app, sends only allowlisted events per install, and is rate-limited.
+- **Identity & privacy** — identify people with `visitor`, `install`, `account`, or `email` (stored only as a keyed hash). Sending two in one event merges them retroactively; two accounts never merge. `POST /v1/forget` deletes a person.
+- **Devices** — set `device` (`phone`, `tablet`, `desktop`, `tv`, `other`) when the client knows better than the User-Agent (e.g., iPadOS Safari or native apps); otherwise inferred from User-Agent or `os`.
+- **Online presence** — `POST /v1/here` once a minute marks someone online for 2.5 minutes (kept in memory, never stored as an event).
 
-### What device
+## MCP
 
-An event's `device` is `phone`, `tablet`, `desktop`, `tv` or `other`. Send it where the client knows
-better than its user agent: Safari on an iPad says it is a Mac, Chrome on a big Android tablet that it
-is Linux, and an app sends no user agent at all. Left out, the user agent says, or else the system:
-macOS, Windows, Linux and ChromeOS are desktops. A tablet whose user agent says Mac is an iPad, on iOS.
+Point any MCP client at `https://analytics.example.com/mcp` to authorize via OAuth in the dashboard, or mint a bearer token for local agents with `duckfunnel token --data /var/lib/duckfunnel --name agent`.
 
-### Who is who
-
-An event says who did it with a `visitor` (a browser's cookie ID), an `install` (an app's ID), an
-`account` (the product's user ID) or an `email`. An event with two of them joins them into one
-person, past events included; two accounts are never joined. Only a keyed hash of an email is kept.
-`POST /v1/forget` deletes someone.
-
-### Who is online
-
-`POST /v1/here` (alias `/v1/online`), once a minute while someone has the product in front of them, makes them online
-until two and a half minutes after the last one. It is kept in memory and is not an event.
+Exposes `project`, `overview`, `funnel`, `attribution`, `active`, `retention`, and read-only DuckDB `query` (executed in an isolated subprocess on a snapshot).
 
 ## Develop
 
 ```sh
-moon run :check   # lint, type check, end-to-end tests against the real binary
-moon run :codegen # wire types from api/openapi.yaml, into the Git-ignored internal/openapi
-cd web && aube run dev # the dashboard on :5173; serve with --base http://localhost:5173
+moon run :check        # lint, type check, and e2e tests against the real binary
+moon run :codegen      # regenerate Go wire types from api/openapi.yaml
+cd web && aube run dev # dashboard dev server on :5173 (serve with --base http://localhost:5173)
 ```
 
 ## License

@@ -11,6 +11,7 @@ const SHOWN = 8
 export function OnlineNow() {
   const [report, setReport] = createSignal<Online | null>(null)
   const [failed, setFailed] = createSignal("")
+  const [open, setOpen] = createSignal(false)
   createEffect(
     () => undefined,
     () => {
@@ -36,89 +37,141 @@ export function OnlineNow() {
       }
     },
   )
+  const people = () => report()?.people ?? 0
+  const rows = () => report()?.rows ?? []
+  const sources = () => report()?.sources ?? []
+  const hasDetails = () => rows().length > 0 || sources().length > 0
   return (
-    <section aria-label="Online now">
-      <dl class="figures online">
-        <div>
-          <dt>Online now</dt>
-          <dd>{exact(report()?.people ?? 0)}</dd>
-          <dd class="systems">
-            <DeviceCounts devices={report()?.devices ?? []} />
-          </dd>
+    <section class="panel live-bar" aria-label="Online now">
+      <div class="live-head">
+        <div class="live-status">
+          <span
+            class={["live-dot", { active: people() > 0 }]}
+            aria-hidden="true"
+          />
+          <strong class="live-count">{exact(people())}</strong>
+          <span class="live-label">online now</span>
         </div>
-        <For each={report()?.sources ?? []}>
-          {each => (
-            <div>
-              <dt>{each.source}</dt>
-              <dd>{exact(each.people)}</dd>
-              <dd class="systems">
-                <DeviceCounts devices={each.devices} />
-              </dd>
-              <dd class="systems">
-                <For each={each.systems.filter(system => system.os)}>
-                  {system => (
-                    <span>
-                      {systemName(system.os)} {exact(system.people)}
-                    </span>
-                  )}
-                </For>
-              </dd>
-            </div>
-          )}
-        </For>
-      </dl>
+        <Show when={sources().length > 0}>
+          <div class="live-meta">
+            <For each={sources()}>
+              {each => (
+                <span>
+                  <b>{each.source}</b> {exact(each.people)}
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={(report()?.devices.length ?? 0) > 0}>
+          <div class="live-meta live-devices">
+            <DeviceCounts devices={report()?.devices ?? []} />
+          </div>
+        </Show>
+        <Show when={hasDetails()}>
+          <button
+            type="button"
+            class="live-toggle"
+            aria-expanded={open() ? "true" : "false"}
+            onClick={() => setOpen(!open())}
+          >
+            {open()
+              ? "Hide"
+              : rows().length > 0
+                ? `Who is here`
+                : "Breakdown"}
+          </button>
+        </Show>
+      </div>
       <Show when={failed()}>
-        <p class="failed" role="status">
+        <p class="failed live-failed" role="status">
           Not updating: {failed()}
         </p>
       </Show>
-      <Show when={(report()?.rows.length ?? 0) > 0}>
-        <div class="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Person</th>
-                <th>On</th>
-                <th>Device</th>
-                <th>System</th>
-                <th>Page</th>
-                <th>Country</th>
-                <th class="n">Here for</th>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={report()?.rows.slice(0, SHOWN) ?? []}>
+      <Show when={open() && hasDetails()}>
+        <div class="live-body">
+          <Show when={sources().length > 0}>
+            <dl class="live-sources">
+              <For each={sources()}>
                 {each => (
-                  <tr>
-                    <th scope="row">
-                      <Show
-                        when={each.person}
-                        fallback={<span class="unknown">no events yet</span>}
-                      >
-                        {person => (
-                          <a href={href(`/people/${person()}`)}>
-                            {person().slice(0, 8)}
-                          </a>
-                        )}
-                      </Show>
-                    </th>
-                    <td>{each.source}</td>
-                    <td>{each.device ? deviceName(each.device) : ""}</td>
-                    <td>{each.os ? systemName(each.os) : ""}</td>
-                    <td>{each.path}</td>
-                    <td>{each.country}</td>
-                    <td class="n">{ago(each.since)}</td>
-                  </tr>
+                  <div>
+                    <dt>
+                      {each.source} <b>{exact(each.people)}</b>
+                    </dt>
+                    <Show when={each.devices.length > 0}>
+                      <dd>
+                        <DeviceCounts devices={each.devices} />
+                      </dd>
+                    </Show>
+                    <Show
+                      when={each.systems.some(system => system.os)}
+                    >
+                      <dd>
+                        <For each={each.systems.filter(system => system.os)}>
+                          {system => (
+                            <span>
+                              {systemName(system.os)} {exact(system.people)}
+                            </span>
+                          )}
+                        </For>
+                      </dd>
+                    </Show>
+                  </div>
                 )}
               </For>
-            </tbody>
-          </table>
+            </dl>
+          </Show>
+          <Show when={rows().length > 0}>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Person</th>
+                    <th>On</th>
+                    <th>Device</th>
+                    <th>System</th>
+                    <th>Page</th>
+                    <th>Country</th>
+                    <th class="n">Here for</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={rows().slice(0, SHOWN)}>
+                    {each => (
+                      <tr>
+                        <th scope="row">
+                          <Show
+                            when={each.person}
+                            fallback={
+                              <span class="unknown">no events yet</span>
+                            }
+                          >
+                            {person => (
+                              <a href={href(`/people/${person()}`)}>
+                                {person().slice(0, 8)}
+                              </a>
+                            )}
+                          </Show>
+                        </th>
+                        <td>{each.source}</td>
+                        <td>{each.device ? deviceName(each.device) : ""}</td>
+                        <td>{each.os ? systemName(each.os) : ""}</td>
+                        <td>{each.path}</td>
+                        <td>{each.country}</td>
+                        <td class="n">{ago(each.since)}</td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </div>
+            <Show when={rows().length > SHOWN}>
+              <p class="hint">
+                The latest {SHOWN} of {plural(rows().length, "row")}.
+              </p>
+            </Show>
+          </Show>
         </div>
-        <Show when={(report()?.rows.length ?? 0) > SHOWN}>
-          <p class="hint">
-            The latest {SHOWN} of {plural(report()?.rows.length ?? 0, "row")}.
-          </p>
-        </Show>
       </Show>
     </section>
   )

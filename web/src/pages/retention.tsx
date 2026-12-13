@@ -20,7 +20,7 @@ export function RetentionPage() {
               </Empty>
             }
           >
-            <section>
+            <section class="panel">
               <h2>Weeks people came back</h2>
               <div class="scroll">
                 <table class="cohorts">

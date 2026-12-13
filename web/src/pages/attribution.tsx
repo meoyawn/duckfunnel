@@ -178,7 +178,7 @@ export function AttributionPage(props: { config: Config }) {
               </Empty>
             }
           >
-            <section>
+            <section class="panel">
               <h2>
                 {HEADINGS[report().by] ?? "Where people first came from"}
               </h2>

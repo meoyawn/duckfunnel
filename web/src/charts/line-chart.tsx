@@ -3,7 +3,7 @@ import { date, exact, number } from "../format.ts"
 
 export type Series = { name: string; color: string; values: number[] }
 
-const HEIGHT = 260
+const HEIGHT = 228
 const TOP = 12
 const BOTTOM = 26
 const LEFT = 44

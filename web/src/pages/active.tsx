@@ -107,7 +107,7 @@ export function ActivePage() {
                 </label>
               </Show>
             </div>
-            <section>
+            <section class="panel">
               <h2>
                 {split()
                   ? `${MEASURES.find(each => each[0] === measure())?.[1]} by ${SPLITS[split()]}`
@@ -140,7 +140,7 @@ export function ActivePage() {
                 )}
               </p>
             </section>
-            <section>
+            <section class="panel">
               <h2>By surface, at the end of these days</h2>
               <SurfaceTable
                 surfaces={report().surfaces}

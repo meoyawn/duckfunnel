@@ -44,7 +44,7 @@ export function FunnelPage(props: { config: Config }) {
             }
           >
             {funnel => (
-              <section>
+              <section class="panel">
                 <h2>{funnel().name}</h2>
                 <FunnelSteps funnel={funnel()} full />
                 <p class="hint">

@@ -19,7 +19,7 @@ export function EventsPage() {
       <FindPerson />
       <Report data={counts}>
         {report => (
-          <section>
+          <section class="panel">
             <h2>What arrived</h2>
             <Show
               when={report().length > 0}
@@ -64,7 +64,7 @@ export function EventsPage() {
       <Report data={recent}>
         {report => (
           <Show when={report().length > 0}>
-            <section>
+            <section class="panel">
               <h2>Latest</h2>
               <Timeline events={report()} showPeople />
             </section>

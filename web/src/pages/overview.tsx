@@ -88,18 +88,7 @@ export function OverviewPage() {
               </div>
             </dl>
 
-            <Show when={report().devices.length > 0}>
-              <section>
-                <h2>Phone, tablet or desktop</h2>
-                <DeviceTable
-                  devices={report().devices}
-                  visitors={report().visitors.now}
-                  active={report().active?.mau ?? 0}
-                />
-              </section>
-            </Show>
-
-            <section>
+            <section class="panel">
               <h2>Visitors per day</h2>
               <LineChart
                 label={`Visitors per day from ${date(report().from)} to ${date(report().to)}, all and on each device`}
@@ -110,7 +99,7 @@ export function OverviewPage() {
 
             <Show when={report().funnel}>
               {funnel => (
-                <section>
+                <section class="panel">
                   <div class="section-head">
                     <h2>{funnel().name}</h2>
                     <a href={href("/funnel")}>All funnels</a>
@@ -120,9 +109,23 @@ export function OverviewPage() {
               )}
             </Show>
 
+            <Show when={report().devices.length > 0}>
+              <section class="panel">
+                <h2>Phone, tablet or desktop</h2>
+                <DeviceTable
+                  devices={report().devices}
+                  visitors={report().visitors.now}
+                  active={report().active?.mau ?? 0}
+                />
+              </section>
+            </Show>
+
             <Show when={report().surfaces.length > 0}>
-              <section>
-                <h2>Where people are active</h2>
+              <section class="panel">
+                <div class="section-head">
+                  <h2>Where people are active</h2>
+                  <a href={href("/active")}>Active people</a>
+                </div>
                 <SurfaceTable
                   surfaces={report().surfaces}
                   everyone={report().active}
