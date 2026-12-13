@@ -5,3 +5,7 @@ node = "26.13.1"
 "aqua:golangci/golangci-lint" = "2.14.0"
 "aqua:endevco/aube" = "2.10.1"
 "github:responsibleapi/oasmith" = "0.1.0"
+
+[env]
+# Mise provisions every tool; Moon must never look for or run proto.
+MOON_TOOLCHAIN_FORCE_GLOBALS = "true"
