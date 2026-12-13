@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -51,17 +52,20 @@ type Options struct {
 
 // Server serves everything.
 type Server struct {
-	options  Options
-	control  *control.Store
-	passkeys *webauthn.WebAuthn
-	log      *slog.Logger
-	limits   *limits
-	programs *programs
+	options   Options
+	control   *control.Store
+	project   *control.Project
+	warehouse *warehouse.Warehouse
+	presence  *presence
+	passkeys  *webauthn.WebAuthn
+	log       *slog.Logger
+	limits    *limits
+	programs  *programs
 	// queries lets a few agents' queries run at once.
 	queries chan struct{}
 
 	mu      sync.Mutex
-	tenants map[string]*tenant
+	clients map[string]*heldClient
 }
 
 // New opens the data and prepares the server.
@@ -82,21 +86,33 @@ func New(ctx context.Context, options Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{
-		options: options, control: store, passkeys: passkeys, log: options.Log, limits: newLimits(),
-		programs: newPrograms(options.Outbound), queries: make(chan struct{}, maxQueries),
-		tenants: map[string]*tenant{},
-	}
-	projects, err := store.Projects(ctx)
+	project, err := store.Project(ctx)
 	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	open, err := warehouse.Open(warehouseDir(options.Data, project.ID))
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	s := &Server{
+		options: options, control: store, project: project, warehouse: open, presence: newPresence(),
+		passkeys: passkeys, log: options.Log, limits: newLimits(),
+		programs: newPrograms(options.Outbound), queries: make(chan struct{}, maxQueries),
+		clients: map[string]*heldClient{},
+	}
+	if err := s.loadClients(ctx); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
-	for _, project := range projects {
-		if _, err := s.tenant(ctx, project.ID); err != nil {
-			return nil, errors.Join(err, s.Close())
-		}
-	}
 	return s, nil
+}
+
+// warehouseDir keeps an existing projects/<id> layout working, while new installs store DuckDB right in data.
+func warehouseDir(data, projectID string) string {
+	legacy := filepath.Join(data, projectsPath, projectID)
+	if _, err := os.Stat(filepath.Join(legacy, "events.duckdb")); err == nil {
+		return legacy
+	}
+	return data
 }
 
 // Control is the control database, for the command line.
@@ -104,14 +120,7 @@ func (s *Server) Control() *control.Store { return s.control }
 
 // Close commits what is queued and closes every file.
 func (s *Server) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var all error
-	for id, open := range s.tenants {
-		all = errors.Join(all, open.warehouse.Close())
-		delete(s.tenants, id)
-	}
-	return errors.Join(all, s.control.Close())
+	return errors.Join(s.warehouse.Close(), s.control.Close())
 }
 
 // HTTP wraps the handler with timeouts.
@@ -314,27 +323,15 @@ func (s *Server) Maintain(ctx context.Context) {
 	}
 }
 
-// Backup copies every database next to itself and returns the copies' paths.
+// Backup copies both databases next to themselves and returns the copies' paths.
 func (s *Server) Backup(ctx context.Context) ([]string, error) {
-	projects, err := s.control.Projects(ctx)
+	controlPath := filepath.Join(s.options.Data, "control.backup.sqlite")
+	if err := s.control.Backup(ctx, controlPath); err != nil {
+		return nil, err
+	}
+	eventsPath, err := s.warehouse.Backup(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("back up events: %w", err)
 	}
-	path := filepath.Join(s.options.Data, "control.backup.sqlite")
-	if err := s.control.Backup(ctx, path); err != nil {
-		return nil, err
-	}
-	paths := []string{path}
-	for _, project := range projects {
-		open, err := s.tenant(ctx, project.ID)
-		if err != nil {
-			return nil, err
-		}
-		path, err := open.warehouse.Backup(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("back up project %s: %w", project.Slug, err)
-		}
-		paths = append(paths, path)
-	}
-	return paths, nil
+	return []string{controlPath, eventsPath}, nil
 }

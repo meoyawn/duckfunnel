@@ -60,12 +60,12 @@ type shop struct {
 func newShop(t *testing.T) *shop {
 	t.Helper()
 	s := newServer(t)
-	made := &shop{server: s, owner: s.owner("shop")}
-	s.adminWith(config, "config", "--project", "shop")
-	made.web = s.client("shop", "web", "server")
-	made.app = s.client("shop", "app", "server")
-	made.phones = s.client("shop", "phones", "public", "app_opened", "played")
-	made.backend = s.client("shop", "backend", "server")
+	made := &shop{server: s, owner: s.owner()}
+	s.adminWith(config, "config")
+	made.web = s.client("web", "server")
+	made.app = s.client("app", "server")
+	made.phones = s.client("phones", "public", "app_opened", "played")
+	made.backend = s.client("backend", "server")
 	return made
 }
 
@@ -76,7 +76,7 @@ func visit(visitor, at, page, referrer string) object {
 func (s *shop) funnel(query string) []int {
 	s.t.Helper()
 	var people []int
-	for _, step := range read[funnel](s.owner, "/api/projects/shop/funnel?"+query).Steps {
+	for _, step := range read[funnel](s.owner, "/api/funnel?"+query).Steps {
 		people = append(people, step.People)
 	}
 	return people
@@ -114,20 +114,20 @@ func TestPersonIsOneAcrossClients(t *testing.T) {
 	)
 	expectJSON(t, "the whole funnel", s.funnel(november), "[2,1,1,1]")
 
-	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	steps := read[funnel](s.owner, "/api/funnel?"+november).Steps
 	expect(t, "everyone who opened the app, joined or not", steps[1].Everyone, 2)
 
-	rows := read[attribution](s.owner, "/api/projects/shop/attribution?by=channel&"+november).Rows
+	rows := read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows
 	expectJSON(t, "the first visit gets the credit", rows,
 		`[{"Origin":"email","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]},`+
 			`{"Origin":"social","People":[1,0,0,0],"Revenue":[]}]`)
 
-	rows = read[attribution](s.owner, "/api/projects/shop/attribution?by=os&"+november).Rows
+	rows = read[attribution](s.owner, "/api/attribution?by=os&"+november).Rows
 	expectJSON(t, "by the system they have the app on", rows,
 		`[{"Origin":"","People":[1,0,0,0],"Revenue":[]},`+
 			`{"Origin":"ios","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]}]`)
 
-	again := s.send(s.backend, "/v1/events", object{"events": []object{{
+	again := s.send(s.backend, "/v1/in", object{"events": []object{{
 		"id": "in_1", "name": "paid", "email": "ann@example.com", "amount": 900, "currency": "usd",
 	}}})
 	expect(t, "a repeated payment", string(again.body), `{"accepted":0,"dropped":0,"duplicate":1}`+"\n")
@@ -178,7 +178,7 @@ func TestUsuallyTakesSkipsAnEventInTwoSteps(t *testing.T) {
 	    {"label": "Came", "events": ["page_viewed", "app_opened", "signed_up"]},
 	    {"label": "Got the app", "events": ["download_started", "app_opened", "signed_up"]},
 	    {"label": "Signed up", "events": ["signed_up"]}
-	  ]}]}`, "config", "--project", "shop")
+	  ]}]}`, "config")
 	s.events(s.web,
 		visit("visitor-1", "2026-11-02T10:00:00Z", "https://shop.test/", ""),
 		object{"name": "download_started", "visitor": "visitor-1", "time": "2026-11-02T12:00:00Z"},
@@ -196,7 +196,7 @@ func TestUsuallyTakesSkipsAnEventInTwoSteps(t *testing.T) {
 		// Signing up is all three steps at once.
 		object{"name": "signed_up", "account": "a2", "time": "2026-11-03T10:00:00Z"},
 	)
-	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	steps := read[funnel](s.owner, "/api/funnel?"+november).Steps
 	var people []int
 	var medians []*float64
 	for _, step := range steps {
@@ -217,7 +217,7 @@ func TestSharedPhoneIsTwoPeople(t *testing.T) {
 		object{"name": "signed_up", "account": "a2", "install": "phone", "time": "2026-11-02T10:00:00Z"},
 	)
 	s.events(s.app, object{"name": "played", "install": "phone", "time": "2026-11-03T10:00:00Z"})
-	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	steps := read[funnel](s.owner, "/api/funnel?"+november).Steps
 	expect(t, "people who signed up", steps[2].Everyone, 2)
 
 	first := s.person("a1")
@@ -233,12 +233,12 @@ type person struct {
 
 func (s *shop) person(query string) person {
 	s.t.Helper()
-	got := s.owner.post("/api/projects/shop/people/find", object{"query": query})
+	got := s.owner.post("/api/people/find", object{"query": query})
 	if got.status != http.StatusOK {
 		s.t.Fatalf("find %q: %d %s", query, got.status, got.body)
 	}
 	found := parse[struct{ Person string }](s.t, got.body)
-	return read[person](s.owner, "/api/projects/shop/people/"+found.Person)
+	return read[person](s.owner, "/api/people/"+found.Person)
 }
 
 // The most telling sign of where a visit came from wins.
@@ -267,7 +267,7 @@ func TestChannels(t *testing.T) {
 		visit("v0", "2026-10-31T11:00:00Z", "https://shop.test/pricing", "https://www.shop.test/"),
 	)
 	got := map[string]int{}
-	for _, row := range read[attribution](s.owner, "/api/projects/shop/attribution?by=channel&"+november).Rows {
+	for _, row := range read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows {
 		got[row.Origin] = row.People[0]
 	}
 	expectJSON(t, "channels", got, `{"ai":2,"campaign":1,"direct":1,"email":2,"paid search":1,"paid social":1,`+
@@ -327,7 +327,7 @@ func TestAttributionLinks(t *testing.T) {
 func (s *shop) links(by string) map[string][]json.RawMessage {
 	s.t.Helper()
 	found := map[string][]json.RawMessage{}
-	for _, row := range read[linked](s.owner, "/api/projects/shop/attribution?by="+by+"&"+november).Rows {
+	for _, row := range read[linked](s.owner, "/api/attribution?by="+by+"&"+november).Rows {
 		found[row.Origin] = row.Links
 	}
 	return found
@@ -389,7 +389,7 @@ func TestActivePersonOnTwoSystems(t *testing.T) {
 	expect(t, "the total counts them once", got.Everyone.DAU, 2)
 	expect(t, "how many that is", got.Surfaces[0].Several.DAU, 1)
 
-	wrong := s.owner.get("/api/projects/shop/active?split=person")
+	wrong := s.owner.get("/api/active?split=person")
 	expect(t, "a split there is not", wrong.status, http.StatusBadRequest)
 }
 
@@ -415,7 +415,7 @@ type active struct {
 
 func (s *shop) active(query string) active {
 	s.t.Helper()
-	return read[active](s.owner, "/api/projects/shop/active?"+query)
+	return read[active](s.owner, "/api/active?"+query)
 }
 
 // Someone belongs to the week they were first active in, whatever they did before that.
@@ -439,7 +439,7 @@ func TestRetention(t *testing.T) {
 		People int
 		Weeks  []int
 	}
-	cohorts := read[[]cohort](s.owner, "/api/projects/shop/retention?weeks=12")
+	cohorts := read[[]cohort](s.owner, "/api/retention?weeks=12")
 	expect(t, "cohorts", fmt.Sprint(cohorts), fmt.Sprintf("[{%s 2 [2 0 1 0]} {%s 1 [1 0 0]}]",
 		monday.Format(time.DateOnly), monday.Add(7*day).Format(time.DateOnly)))
 }
@@ -457,25 +457,25 @@ func TestPublicClientIsNotTrusted(t *testing.T) {
 		"nobody":                       {"id": "1", "name": "played"},
 		"a list":                       {"id": "1", "name": "played", "install": "i1", "properties": object{"a": []int{1}}},
 	} {
-		got := s.send(s.phones, "/v1/events", object{"events": []object{event}})
+		got := s.send(s.phones, "/v1/in", object{"events": []object{event}})
 		expect(t, what, got.status, http.StatusBadRequest)
 	}
 	got := s.send(s.phones, "/v1/forget", object{"account": "a1"})
 	expect(t, "forgetting an account", got.status, http.StatusBadRequest)
-	got = s.send(credentials{s.phones.ID, s.web.Secret}, "/v1/events", object{"events": []object{}})
+	got = s.send(credentials{s.phones.ID, s.web.Secret}, "/v1/in", object{"events": []object{}})
 	expect(t, "another client's secret", got.status, http.StatusUnauthorized)
 
 	late := object{"id": "late", "name": "played", "install": "i1", "time": "2999-01-01T00:00:00Z"}
-	got = s.send(s.phones, "/v1/events", object{"events": []object{late}})
+	got = s.send(s.phones, "/v1/in", object{"events": []object{late}})
 	expect(t, "a phone with a wrong clock", string(got.body), `{"accepted":0,"dropped":1,"duplicate":0}`+"\n")
 	crawler := visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/", "")
 	crawler["id"], crawler["user_agent"] = "crawler", "Mozilla/5.0 (compatible; Googlebot/2.1)"
-	got = s.send(s.web, "/v1/events", object{"events": []object{crawler}})
+	got = s.send(s.web, "/v1/in", object{"events": []object{crawler}})
 	expect(t, "a crawler", string(got.body), `{"accepted":0,"dropped":1,"duplicate":0}`+"\n")
 
 	var last answer
 	for range 100 {
-		last = s.send(s.phones, "/v1/events", object{"events": []object{}})
+		last = s.send(s.phones, "/v1/in", object{"events": []object{}})
 	}
 	expect(t, "a flood", last.status, http.StatusTooManyRequests)
 }
@@ -501,10 +501,10 @@ func TestForget(t *testing.T) {
 	got = s.send(s.backend, "/v1/forget", object{"account": "a1"})
 	expect(t, "a deleted account", got.status, http.StatusNoContent)
 	for _, query := range []string{"a1", "ann@example.com", "v1", "i1"} {
-		got := s.owner.post("/api/projects/shop/people/find", object{"query": query})
+		got := s.owner.post("/api/people/find", object{"query": query})
 		expect(t, "finding "+query, got.status, http.StatusNotFound)
 	}
-	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	steps := read[funnel](s.owner, "/api/funnel?"+november).Steps
 	expect(t, "who signed up", steps[2].Everyone, 1)
 	expect(t, "who visited", steps[0].Everyone, 0)
 }
@@ -515,9 +515,9 @@ func TestHiddenPeople(t *testing.T) {
 	s := newShop(t)
 	s.events(s.backend, object{"name": "signed_up", "account": "a1", "time": "2026-11-03T10:00:00Z"})
 	one := s.person("a1")
-	got := s.owner.post("/api/projects/shop/people/"+one.ID+"/hide", object{"hidden": true})
+	got := s.owner.post("/api/people/"+one.ID+"/hide", object{"hidden": true})
 	expect(t, "hide", got.status, http.StatusOK)
-	steps := read[funnel](s.owner, "/api/projects/shop/funnel?"+november).Steps
+	steps := read[funnel](s.owner, "/api/funnel?"+november).Steps
 	expect(t, "who signed up", steps[2].Everyone, 0)
 	expect(t, "their own page", len(s.person("a1").Events), 1)
 }

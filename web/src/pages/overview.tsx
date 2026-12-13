@@ -17,17 +17,15 @@ import { href } from "../router.ts"
 import { SurfaceTable } from "../surfaces.tsx"
 import { Change, Empty, Report } from "../ui.tsx"
 
-export function OverviewPage(props: { slug: string }) {
-  const data = createMemo(() =>
-    get<Overview>(`/api/projects/${props.slug}/overview?${rangeQuery()}`),
-  )
+export function OverviewPage() {
+  const data = createMemo(() => get<Overview>(`/api/overview?${rangeQuery()}`))
   return (
     <>
       <header class="page-head">
         <h1>Overview</h1>
         <RangePicker />
       </header>
-      <OnlineNow slug={props.slug} />
+      <OnlineNow />
       <Report data={data}>
         {report => (
           <Show
@@ -115,7 +113,7 @@ export function OverviewPage(props: { slug: string }) {
                 <section>
                   <div class="section-head">
                     <h2>{funnel().name}</h2>
-                    <a href={href(`/p/${props.slug}/funnel`)}>All funnels</a>
+                    <a href={href("/funnel")}>All funnels</a>
                   </div>
                   <FunnelSteps funnel={funnel()} />
                 </section>

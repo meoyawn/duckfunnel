@@ -26,7 +26,7 @@ const (
 
 const instructions = `duckfunnel is product analytics: what people of one product visit, sign up for, use and pay.
 
-Start with "projects" to see which products there are, what their funnels mean, and which events count as active.
+Start with "project" to see what the funnels mean, and which events count as active.
 Use "overview", "funnel", "attribution", "active" and "retention" for the standard questions: they count
 people, not devices, and leave out the team's own activity. Use "query" with DuckDB SQL for anything else.
 
@@ -75,20 +75,17 @@ func (s *Server) bearer(ctx context.Context, secret string, r *http.Request) (*a
 	return &auth.TokenInfo{Scopes: []string{scopeRead}, Expiration: token.Expires, UserID: token.UserID}, nil
 }
 
-// reading is a tool's project, for the user the token belongs to.
-func (s *Server) reading(
-	ctx context.Context, request *mcp.CallToolRequest, project string,
-) (*control.Project, *warehouse.Warehouse, error) {
+// reading checks that the token's owner is on the team and returns the project.
+func (s *Server) reading(ctx context.Context, request *mcp.CallToolRequest) (*control.Membership, error) {
 	userID, err := tokenUser(request)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	membership, err := s.only(ctx, userID, project)
-	if err != nil {
-		return nil, nil, err
+	membership, err := s.control.Membership(ctx, userID)
+	if errors.Is(err, control.ErrNotFound) {
+		return nil, refuse(http.StatusForbidden, "you are not on this team")
 	}
-	open, err := s.warehouse(ctx, membership.Project.ID)
-	return &membership.Project, open, err
+	return membership, err
 }
 
 func tokenUser(request *mcp.CallToolRequest) (string, error) {
@@ -98,75 +95,45 @@ func tokenUser(request *mcp.CallToolRequest) (string, error) {
 	return request.Extra.TokenInfo.UserID, nil
 }
 
-// only lets an agent leave the project out when there is just one.
-func (s *Server) only(ctx context.Context, userID, project string) (*control.Membership, error) {
-	if project != "" {
-		return s.membership(ctx, userID, project)
-	}
-	all, err := s.control.Memberships(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if len(all) != 1 {
-		return nil, refuse(http.StatusBadRequest, "project: say which one, you have %d", len(all))
-	}
-	return &all[0], nil
-}
-
-type projectInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-}
-
 type rangeInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-	From    string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01; 30 days when left out"`
-	To      string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
+	From string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01; 30 days when left out"`
+	To   string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
 }
 
 type funnelInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-	Funnel  string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
-	From    string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
-	To      string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
+	Funnel string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
+	From   string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
+	To     string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
 }
 
 type attributionInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-	Funnel  string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
-	By      string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, landing, country, os or device"`
-	From    string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
-	To      string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
+	Funnel string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
+	By     string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, landing, country, os or device"`
+	From   string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
+	To     string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
 }
 
 type activeInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-	Source  string `json:"source,omitempty" jsonschema:"only one surface, such as app or web"`
-	OS      string `json:"os,omitempty" jsonschema:"only one system: ios, android, macos, windows, linux or chromeos"`
-	Device  string `json:"device,omitempty" jsonschema:"only one device: phone, tablet, desktop, tv or other"`
-	Split   string `json:"split,omitempty" jsonschema:"source, os or device, for days of each; someone on two is in both"`
-	From    string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01"`
-	To      string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
+	Source string `json:"source,omitempty" jsonschema:"only one surface, such as app or web"`
+	OS     string `json:"os,omitempty" jsonschema:"only one system: ios, android, macos, windows, linux or chromeos"`
+	Device string `json:"device,omitempty" jsonschema:"only one device: phone, tablet, desktop, tv or other"`
+	Split  string `json:"split,omitempty" jsonschema:"source, os or device, for days of each; someone on two is in both"`
+	From   string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01"`
+	To     string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
 }
 
 type retentionInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-	Weeks   int    `json:"weeks,omitempty" jsonschema:"how many weekly cohorts, 12 when left out"`
+	Weeks int `json:"weeks,omitempty" jsonschema:"how many weekly cohorts, 12 when left out"`
 }
 
 type queryInput struct {
-	Project string `json:"project,omitempty" jsonschema:"project slug; may be left out when there is only one"`
-	SQL     string `json:"sql" jsonschema:"one DuckDB SELECT statement"`
+	SQL string `json:"sql" jsonschema:"one DuckDB SELECT statement"`
 }
 
 type projectDescription struct {
-	Slug   string        `json:"slug"`
 	Name   string        `json:"name"`
 	Role   string        `json:"role"`
 	Config domain.Config `json:"config"`
-}
-
-type projectList struct {
-	Projects []projectDescription `json:"projects"`
 }
 
 type eventList struct {
@@ -193,9 +160,9 @@ func reader(name, title, description string) *mcp.Tool {
 }
 
 func (s *Server) addTools(server *mcp.Server) {
-	mcp.AddTool(server, reader("projects", "Projects",
-		"Lists the projects you may read, with their funnels, and which events mean a visit and an active person."),
-		s.toolProjects)
+	mcp.AddTool(server, reader("project", "Project",
+		"Describes the project, with its funnels, and which events mean a visit and an active person."),
+		s.toolProject)
 	mcp.AddTool(server, reader("overview", "Overview",
 		"Visitors, active people, revenue and the main funnel of a range, next to the range before it; visitors and "+
 			"active people by device: phone, tablet, desktop."), s.toolOverview)
@@ -215,29 +182,20 @@ func (s *Server) addTools(server *mcp.Server) {
 	mcp.AddTool(server, reader("query", "SQL query", sqlHelp), s.toolQuery)
 }
 
-func (s *Server) toolProjects(
+func (s *Server) toolProject(
 	ctx context.Context, request *mcp.CallToolRequest, _ struct{},
-) (*mcp.CallToolResult, projectList, error) {
-	answer := projectList{[]projectDescription{}}
-	userID, err := tokenUser(request)
+) (*mcp.CallToolResult, projectDescription, error) {
+	membership, err := s.reading(ctx, request)
 	if err != nil {
-		return nil, answer, err
+		return nil, projectDescription{}, s.toolError(ctx, err)
 	}
-	memberships, err := s.control.Memberships(ctx, userID)
-	if err != nil {
-		return nil, answer, s.toolError(ctx, err)
-	}
-	for _, each := range memberships {
-		answer.Projects = append(answer.Projects,
-			projectDescription{each.Project.Slug, each.Project.Name, each.Role.String(), each.Project.Config})
-	}
-	return nil, answer, nil
+	return nil, projectDescription{membership.Project.Name, membership.Role.String(), membership.Project.Config}, nil
 }
 
 func (s *Server) toolOverview(
 	ctx context.Context, request *mcp.CallToolRequest, input rangeInput,
 ) (*mcp.CallToolResult, *overview, error) {
-	project, open, err := s.reading(ctx, request, input.Project)
+	membership, err := s.reading(ctx, request)
 	if err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
@@ -245,29 +203,24 @@ func (s *Server) toolOverview(
 	if err != nil {
 		return nil, nil, err
 	}
-	answer, err := makeOverview(ctx, project, open, asked)
+	answer, err := makeOverview(ctx, &membership.Project, s.warehouse, asked)
 	return nil, answer, s.toolError(ctx, err)
 }
 
 func (s *Server) toolOnline(
-	ctx context.Context, request *mcp.CallToolRequest, input projectInput,
+	ctx context.Context, request *mcp.CallToolRequest, _ struct{},
 ) (*mcp.CallToolResult, *onlineReport, error) {
-	project, _, err := s.reading(ctx, request, input.Project)
-	if err != nil {
+	if _, err := s.reading(ctx, request); err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
-	open, err := s.tenant(ctx, project.ID)
-	if err != nil {
-		return nil, nil, s.toolError(ctx, err)
-	}
-	answer, err := makeOnline(ctx, open)
+	answer, err := makeOnline(ctx, s.presence, s.warehouse)
 	return nil, answer, s.toolError(ctx, err)
 }
 
 func (s *Server) toolFunnel(
 	ctx context.Context, request *mcp.CallToolRequest, input funnelInput,
 ) (*mcp.CallToolResult, *funnelReport, error) {
-	project, open, err := s.reading(ctx, request, input.Project)
+	membership, err := s.reading(ctx, request)
 	if err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
@@ -275,18 +228,18 @@ func (s *Server) toolFunnel(
 	if err != nil {
 		return nil, nil, err
 	}
-	funnel, err := project.Config.Funnel(input.Funnel)
+	funnel, err := membership.Project.Config.Funnel(input.Funnel)
 	if err != nil {
 		return nil, nil, err
 	}
-	answer, err := makeFunnel(ctx, open, funnel, asked)
+	answer, err := makeFunnel(ctx, s.warehouse, funnel, asked)
 	return nil, answer, s.toolError(ctx, err)
 }
 
 func (s *Server) toolAttribution(
 	ctx context.Context, request *mcp.CallToolRequest, input attributionInput,
 ) (*mcp.CallToolResult, *attributionReport, error) {
-	project, open, err := s.reading(ctx, request, input.Project)
+	membership, err := s.reading(ctx, request)
 	if err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
@@ -294,14 +247,14 @@ func (s *Server) toolAttribution(
 	if err != nil {
 		return nil, nil, err
 	}
-	answer, err := makeAttribution(ctx, project, open, input.Funnel, input.By, asked)
+	answer, err := makeAttribution(ctx, &membership.Project, s.warehouse, input.Funnel, input.By, asked)
 	return nil, answer, s.toolError(ctx, err)
 }
 
 func (s *Server) toolActive(
 	ctx context.Context, request *mcp.CallToolRequest, input activeInput,
 ) (*mcp.CallToolResult, *activeReport, error) {
-	project, open, err := s.reading(ctx, request, input.Project)
+	membership, err := s.reading(ctx, request)
 	if err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
@@ -310,14 +263,14 @@ func (s *Server) toolActive(
 		return nil, nil, err
 	}
 	on := warehouse.Surface{Source: input.Source, OS: input.OS, Device: input.Device}
-	answer, err := makeActive(ctx, project, open, on, input.Split, asked)
+	answer, err := makeActive(ctx, &membership.Project, s.warehouse, on, input.Split, asked)
 	return nil, answer, s.toolError(ctx, err)
 }
 
 func (s *Server) toolRetention(
 	ctx context.Context, request *mcp.CallToolRequest, input retentionInput,
 ) (*mcp.CallToolResult, cohortList, error) {
-	project, open, err := s.reading(ctx, request, input.Project)
+	membership, err := s.reading(ctx, request)
 	if err != nil {
 		return nil, cohortList{}, s.toolError(ctx, err)
 	}
@@ -327,22 +280,21 @@ func (s *Server) toolRetention(
 	if input.Weeks < 1 || input.Weeks > maxWeeks {
 		return nil, cohortList{}, fmt.Errorf("weeks %d must be 1 to %d", input.Weeks, maxWeeks)
 	}
-	cohorts, err := open.Retention(ctx, project.Config.ActiveEvents, input.Weeks)
+	cohorts, err := s.warehouse.Retention(ctx, membership.Project.Config.ActiveEvents, input.Weeks)
 	return nil, cohortList{cohorts}, s.toolError(ctx, err)
 }
 
 func (s *Server) toolEvents(
 	ctx context.Context, request *mcp.CallToolRequest, input rangeInput,
 ) (*mcp.CallToolResult, eventList, error) {
-	_, open, err := s.reading(ctx, request, input.Project)
-	if err != nil {
+	if _, err := s.reading(ctx, request); err != nil {
 		return nil, eventList{}, s.toolError(ctx, err)
 	}
 	asked, err := namedRange(input.From, input.To)
 	if err != nil {
 		return nil, eventList{}, err
 	}
-	events, err := open.Events(ctx, asked)
+	events, err := s.warehouse.Events(ctx, asked)
 	return nil, eventList{events}, s.toolError(ctx, err)
 }
 
@@ -352,11 +304,10 @@ func (s *Server) toolQuery(
 	if strings.TrimSpace(input.SQL) == "" || len(input.SQL) > maxSQL {
 		return nil, nil, fmt.Errorf("sql: %d characters must be 1 to %d", len(input.SQL), maxSQL)
 	}
-	_, open, err := s.reading(ctx, request, input.Project)
-	if err != nil {
+	if _, err := s.reading(ctx, request); err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
-	path, made, err := open.Snapshot(ctx)
+	path, made, err := s.warehouse.Snapshot(ctx)
 	if err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}

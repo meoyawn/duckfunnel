@@ -117,7 +117,7 @@ function Numbers(props: { people: number[]; revenue: Money[]; most: number }) {
   )
 }
 
-export function AttributionPage(props: { slug: string; config: Config }) {
+export function AttributionPage(props: { config: Config }) {
   const [by, setBy] = createSignal<string>("channel")
   const [chosen, setChosen] = createSignal("")
   const [opened, setOpened] = createSignal<string[]>([])
@@ -135,7 +135,7 @@ export function AttributionPage(props: { slug: string; config: Config }) {
   const id = () => chosen() || props.config.funnels[0]?.id || ""
   const data = createMemo(() =>
     get<Attribution>(
-      `/api/projects/${props.slug}/attribution?by=${by()}&funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
+      `/api/attribution?by=${by()}&funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
     ),
   )
   return (

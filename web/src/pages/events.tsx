@@ -5,20 +5,18 @@ import { RangePicker, rangeQuery } from "../range.tsx"
 import { go, href } from "../router.ts"
 import { Empty, Report } from "../ui.tsx"
 
-export function EventsPage(props: { slug: string }) {
+export function EventsPage() {
   const counts = createMemo(() =>
-    get<EventCount[]>(`/api/projects/${props.slug}/names?${rangeQuery()}`),
+    get<EventCount[]>(`/api/names?${rangeQuery()}`),
   )
-  const recent = createMemo(() =>
-    get<PersonEvent[]>(`/api/projects/${props.slug}/recent`),
-  )
+  const recent = createMemo(() => get<PersonEvent[]>("/api/recent"))
   return (
     <>
       <header class="page-head">
         <h1>Events and people</h1>
         <RangePicker />
       </header>
-      <FindPerson slug={props.slug} />
+      <FindPerson />
       <Report data={counts}>
         {report => (
           <section>
@@ -68,7 +66,7 @@ export function EventsPage(props: { slug: string }) {
           <Show when={report().length > 0}>
             <section>
               <h2>Latest</h2>
-              <Timeline events={report()} slug={props.slug} />
+              <Timeline events={report()} showPeople />
             </section>
           </Show>
         )}
@@ -78,18 +76,17 @@ export function EventsPage(props: { slug: string }) {
 }
 
 /** Finds someone by what support knows: an email address, or an ID. */
-function FindPerson(props: { slug: string }) {
+function FindPerson() {
   const [query, setQuery] = createSignal("")
   const [failed, setFailed] = createSignal("")
   async function find(event: SubmitEvent) {
     event.preventDefault()
     setFailed("")
     try {
-      const { person } = await post<{ person: string }>(
-        `/api/projects/${props.slug}/people/find`,
-        { query: query() },
-      )
-      go(href(`/p/${props.slug}/people/${person}`))
+      const { person } = await post<{ person: string }>("/api/people/find", {
+        query: query(),
+      })
+      go(href(`/people/${person}`))
     } catch (error) {
       setFailed(sentence(error))
     }
@@ -121,7 +118,7 @@ function FindPerson(props: { slug: string }) {
 
 export const Timeline = (props: {
   events: PersonEvent[]
-  slug?: string
+  showPeople?: boolean
 }) => (
   <div class="scroll">
     <table>
@@ -131,7 +128,7 @@ export const Timeline = (props: {
           <th>Event</th>
           <th>From</th>
           <th>Details</th>
-          <Show when={props.slug}>
+          <Show when={props.showPeople}>
             <th>Person</th>
           </Show>
         </tr>
@@ -146,9 +143,9 @@ export const Timeline = (props: {
               </th>
               <td>{each.source}</td>
               <td>{details(each)}</td>
-              <Show when={props.slug}>
+              <Show when={props.showPeople}>
                 <td>
-                  <a href={href(`/p/${props.slug}/people/${each.person}`)}>
+                  <a href={href(`/people/${each.person}`)}>
                     {each.person.slice(0, 8)}
                   </a>
                 </td>

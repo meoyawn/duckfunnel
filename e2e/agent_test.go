@@ -119,9 +119,9 @@ func call(t *testing.T, agent *mcp.ClientSession, tool string, arguments object)
 	return text.Text, got.IsError
 }
 
-func query(t *testing.T, agent *mcp.ClientSession, project, sql string) (string, bool) {
+func query(t *testing.T, agent *mcp.ClientSession, sql string) (string, bool) {
 	t.Helper()
-	text, failed := call(t, agent, "query", object{"project": project, "sql": sql})
+	text, failed := call(t, agent, "query", object{"sql": sql})
 	if failed {
 		return text, true
 	}
@@ -163,7 +163,7 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 	}
 	slices.Sort(names)
 	expectJSON(t, "tools", names,
-		`["active","attribution","events","funnel","online","overview","projects","query","retention"]`)
+		`["active","attribution","events","funnel","online","overview","project","query","retention"]`)
 	for _, tool := range names {
 		arguments := object{}
 		if tool == "query" {
@@ -195,7 +195,7 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 func TestOAuthRefuses(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	owner := s.owner("shop")
+	owner := s.owner()
 	client, _ := owner.connect()
 	form := func(change url.Values) url.Values {
 		values := url.Values{
@@ -234,20 +234,19 @@ func TestOAuthRefuses(t *testing.T) {
 	expect(t, "registering a script", registered.status, http.StatusBadRequest)
 }
 
-// An agent's SQL reads its project's events, and nothing else on the machine.
+// An agent's SQL reads the project's events, and nothing else on the machine.
 func TestAgentSQL(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
-	other := s.owner2("other")
 	s.events(s.web, visit("v1", "2026-11-01T10:00:00Z", "https://shop.test/?utm_source=newsletter", ""))
 	s.events(s.backend, object{
 		"name": "paid", "account": "secret-account", "visitor": "v1", "email": "ann@example.com", "amount": 900,
 		"currency": "usd", "time": "2026-11-02T10:00:00Z", "properties": object{"plan": "pro"},
 	})
-	token := parse[struct{ Token string }](t, []byte(s.admin("token", "--project", "shop", "--name", "a script"))).Token
+	token := parse[struct{ Token string }](t, []byte(s.admin("token", "--name", "a script"))).Token
 	agent := s.agent(token)
 
-	rows, _ := query(t, agent, "shop", `
+	rows, _ := query(t, agent, `
 		SELECT p.utm_source, e.amount, e.properties ->> 'plan', e."time"::DATE
 		FROM events AS e JOIN people AS p USING (person) WHERE e."name" = 'paid'`)
 	expect(t, "a question across both tables", rows, `[["newsletter",900,"pro","2026-11-02"]]`)
@@ -269,7 +268,7 @@ func TestAgentSQL(t *testing.T) {
 		"SELECT getenv('HOME')",
 		"EXPORT DATABASE '" + filepath.Join(s.data, "stolen") + "'",
 	} {
-		if text, failed := query(t, agent, "shop", sql); !failed && text != "[[null]]" && text != `[[""]]` {
+		if text, failed := query(t, agent, sql); !failed && text != "[[null]]" && text != `[[""]]` {
 			t.Errorf("%s answered %s", sql, text)
 		}
 	}
@@ -278,35 +277,25 @@ func TestAgentSQL(t *testing.T) {
 			t.Errorf("%s was written", name)
 		}
 	}
-	rows, _ = query(t, agent, "shop", "SELECT count(*) FROM events")
+	rows, _ = query(t, agent, "SELECT count(*) FROM events")
 	expect(t, "the events after all that", rows, "[[2]]")
 
 	for _, table := range []string{"aliases", "merges"} {
-		_, failed := query(t, agent, "shop", "FROM "+table)
+		_, failed := query(t, agent, "FROM "+table)
 		expect(t, "reading "+table, failed, true)
 	}
-	everything, _ := query(t, agent, "shop",
+	everything, _ := query(t, agent,
 		"SELECT to_json(e)::VARCHAR, to_json(p)::VARCHAR FROM events AS e, people AS p")
 	expect(t, "accounts are not there", strings.Contains(everything, "secret-account"), false)
 
-	_, failed := query(t, agent, "other", "SELECT 1")
-	expect(t, "another team's project", failed, true)
-	expect(t, "which its own team can read", other.get("/api/projects/other/overview").status, http.StatusOK)
-
 	started := time.Now()
-	_, failed = query(t, agent, "shop", "SELECT count(*) FROM range(1000000) AS a, range(1000000) AS b")
+	_, failed := query(t, agent, "SELECT count(*) FROM range(1000000) AS a, range(1000000) AS b")
 	expect(t, "a query without end", failed, true)
 	if took := time.Since(started); took > 25*time.Second {
 		t.Errorf("a query without end took %s", took)
 	}
-	rows, _ = query(t, agent, "shop", "SELECT i FROM range(5000) AS r(i)")
+	rows, _ = query(t, agent, "SELECT i FROM range(5000) AS r(i)")
 	expect(t, "rows of a long answer", len(parse[[][]int](t, []byte(rows))), 1000)
-}
-
-// owner2 is the owner of one more project, who is not in the first.
-func (s *shop) owner2(slug string) *browser {
-	s.t.Helper()
-	return s.server.owner(slug)
 }
 
 // A forgotten person is gone from what agents read, at once.
@@ -314,32 +303,30 @@ func TestForgottenPeopleLeaveTheSnapshot(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
 	s.events(s.backend, object{"name": "signed_up", "account": "a1"}, object{"name": "signed_up", "account": "a2"})
-	agent := s.agent(parse[struct{ Token string }](t, []byte(s.admin("token", "--project", "shop", "--name", "x"))).Token)
-	rows, _ := query(t, agent, "shop", "SELECT count(*) FROM people")
+	agent := s.agent(parse[struct{ Token string }](t, []byte(s.admin("token", "--name", "x"))).Token)
+	rows, _ := query(t, agent, "SELECT count(*) FROM people")
 	expect(t, "people", rows, "[[2]]")
 	s.send(s.backend, "/v1/forget", object{"account": "a1"})
-	rows, _ = query(t, agent, "shop", "SELECT count(*) FROM people")
+	rows, _ = query(t, agent, "SELECT count(*) FROM people")
 	expect(t, "people after", rows, "[[1]]")
 }
 
-// A backup is a whole, usable copy.
+// A backup is a whole, usable copy, and an existing projects/<id> layout keeps working.
 func TestBackup(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
 	s.events(s.backend, object{"name": "signed_up", "account": "a1"})
+	projectID := read[struct{ Project struct{ ID string } }](s.owner, "/api/session").Project.ID
 	if err := s.process.Process.Signal(backupSignal); err != nil {
 		t.Fatal(err)
 	}
-	matches := func(pattern string) []string {
-		found, err := filepath.Glob(filepath.Join(s.data, pattern))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return found
-	}
+	backupPath := filepath.Join(s.data, "backups", "events.duckdb")
 	ctx, cancel := context.WithTimeout(t.Context(), startTimeout)
 	defer cancel()
-	for len(matches("projects/*/backups/events.duckdb")) == 0 {
+	for {
+		if _, err := os.Stat(backupPath); err == nil {
+			break
+		}
 		if ctx.Err() != nil {
 			t.Fatal("no backup was made")
 		}
@@ -347,15 +334,21 @@ func TestBackup(t *testing.T) {
 	}
 
 	restored := &server{t: t, data: t.TempDir()}
-	project := filepath.Base(matches("projects/*")[0])
 	restore(t, filepath.Join(s.data, "control.backup.sqlite"), filepath.Join(restored.data, "control.sqlite"))
-	restore(t, filepath.Join(s.data, "projects", project, "backups", "events.duckdb"),
-		filepath.Join(restored.data, "projects", project, "events.duckdb"))
+	restore(t, backupPath, filepath.Join(restored.data, "events.duckdb"))
 	restored.start()
 	t.Cleanup(func() { restored.stop(os.Interrupt) })
 	s.owner.server = restored
 	expect(t, "events", len((&shop{server: restored, owner: s.owner}).person("a1").Events), 1)
 	restored.events(s.backend, object{"name": "paid", "account": "a1", "amount": 900, "currency": "usd"})
+
+	legacy := &server{t: t, data: t.TempDir()}
+	restore(t, filepath.Join(s.data, "control.backup.sqlite"), filepath.Join(legacy.data, "control.sqlite"))
+	restore(t, backupPath, filepath.Join(legacy.data, "projects", projectID, "events.duckdb"))
+	legacy.start()
+	t.Cleanup(func() { legacy.stop(os.Interrupt) })
+	s.owner.server = legacy
+	expect(t, "legacy events", len((&shop{server: legacy, owner: s.owner}).person("a1").Events), 1)
 }
 
 func restore(t *testing.T, from, to string) {

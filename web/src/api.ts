@@ -2,7 +2,6 @@ export type Role = "owner" | "admin" | "viewer"
 
 export type Project = {
   id: string
-  slug: string
   name: string
   /** Where its logo is. */
   logo: string | null
@@ -11,7 +10,7 @@ export type Project = {
 
 export type Session = {
   user: { id: string; name: string } | null
-  projects: Project[]
+  project: Project | null
   passkeys: boolean
 }
 
@@ -215,7 +214,7 @@ export type Link = {
 export type AuthorizationRequest = {
   program: string
   host: string
-  projects: string[]
+  project: string
 }
 
 async function call<T>(

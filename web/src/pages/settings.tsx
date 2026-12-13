@@ -23,7 +23,6 @@ export function SettingsPage(props: {
   /** The project's name or logo is another now. */
   onChanged: () => void
 }) {
-  const path = () => `/api/projects/${props.project.slug}`
   const changes = () => props.project.role !== "viewer"
   return (
     <>
@@ -38,34 +37,25 @@ export function SettingsPage(props: {
           </p>
         }
       >
-        <Identity
-          path={path()}
-          project={props.project}
-          onChanged={props.onChanged}
-        />
-        <Clients path={path()} />
+        <Identity project={props.project} onChanged={props.onChanged} />
+        <Clients />
       </Show>
-      <TeamSection path={path()} role={props.project.role} />
+      <TeamSection role={props.project.role} />
       <Show when={changes()}>
         <Report data={props.config}>
-          {config => <Meaning path={path()} config={config()} />}
+          {config => <Meaning config={config()} />}
         </Report>
-        <NewProject />
       </Show>
     </>
   )
 }
 
 /** What the project is called here, and its picture. */
-function Identity(props: {
-  path: string
-  project: Project
-  onChanged: () => void
-}) {
+function Identity(props: { project: Project; onChanged: () => void }) {
   const [name, setName] = createSignal(props.project.name)
   const [failed, setFailed] = createSignal("")
   async function rename() {
-    await put(props.path, { name: name() })
+    await put("/api/project", { name: name() })
     props.onChanged()
   }
   async function choose(input: HTMLInputElement) {
@@ -75,14 +65,14 @@ function Identity(props: {
     if (!file) return
     setFailed("")
     try {
-      await put(`${props.path}/logo`, { svg: await file.text() })
+      await put("/api/logo", { svg: await file.text() })
       props.onChanged()
     } catch (error) {
       setFailed(sentence(error))
     }
   }
   async function removeLogo() {
-    await remove(`${props.path}/logo`)
+    await remove("/api/logo")
     props.onChanged()
   }
   return (
@@ -143,8 +133,8 @@ function Identity(props: {
 
 const words = (text: string) => text.split(/[\s,]+/).filter(Boolean)
 
-function Clients(props: { path: string }) {
-  const clients = createMemo(() => get<Client[]>(`${props.path}/clients`))
+function Clients() {
+  const clients = createMemo(() => get<Client[]>("/api/clients"))
   const [name, setName] = createSignal("")
   const [kind, setKind] = createSignal<Client["kind"]>("server")
   const [events, setEvents] = createSignal("")
@@ -153,7 +143,7 @@ function Clients(props: { path: string }) {
   )
   async function make() {
     setMade(
-      await post<{ id: string; secret: string }>(`${props.path}/clients`, {
+      await post<{ id: string; secret: string }>("/api/clients", {
         name: name(),
         kind: kind(),
         events: words(events()),
@@ -165,14 +155,12 @@ function Clients(props: { path: string }) {
   }
   async function rotate(id: string) {
     setMade(
-      await post<{ id: string; secret: string }>(
-        `${props.path}/clients/${id}/rotate`,
-      ),
+      await post<{ id: string; secret: string }>(`/api/clients/${id}/rotate`),
     )
     refresh(clients)
   }
   async function revoke(id: string) {
-    await remove(`${props.path}/clients/${id}`)
+    await remove(`/api/clients/${id}`)
     refresh(clients)
   }
   return (
@@ -219,7 +207,7 @@ function Clients(props: { path: string }) {
                               ? "public"
                               : "server"}
                           <Show when={each.kind === "public"}>
-                            <AllowedEvents path={props.path} client={each} />
+                            <AllowedEvents client={each} />
                           </Show>
                         </td>
                         <td>{each.used ? when(each.used) : "none yet"}</td>
@@ -302,7 +290,7 @@ function Clients(props: { path: string }) {
   )
 }
 
-function AllowedEvents(props: { path: string; client: Client }) {
+function AllowedEvents(props: { client: Client }) {
   const [text, setText] = createSignal(props.client.events.join(", "))
   return (
     <details class="edit">
@@ -316,7 +304,7 @@ function AllowedEvents(props: { path: string; client: Client }) {
         />
         <Act
           run={() =>
-            put(`${props.path}/clients/${props.client.id}`, {
+            put(`/api/clients/${props.client.id}`, {
               events: words(text()),
             })
           }
@@ -328,14 +316,14 @@ function AllowedEvents(props: { path: string; client: Client }) {
   )
 }
 
-function TeamSection(props: { path: string; role: Role }) {
-  const team = createMemo(() => get<Team>(`${props.path}/team`))
+function TeamSection(props: { role: Role }) {
+  const team = createMemo(() => get<Team>("/api/team"))
   const [label, setLabel] = createSignal("")
   const [role, setRole] = createSignal<Role>("viewer")
   const [link, setLink] = createSignal("")
   const changes = () => props.role !== "viewer"
   async function invite() {
-    const { url } = await post<{ url: string }>(`${props.path}/invites`, {
+    const { url } = await post<{ url: string }>("/api/invites", {
       role: role(),
       label: label(),
     })
@@ -348,9 +336,7 @@ function TeamSection(props: { path: string; role: Role }) {
     refresh(team)
   }
   async function signInLink(id: string) {
-    const { url } = await post<{ url: string }>(
-      `${props.path}/members/${id}/link`,
-    )
+    const { url } = await post<{ url: string }>(`/api/members/${id}/link`)
     setLink(url)
   }
   return (
@@ -382,7 +368,7 @@ function TeamSection(props: { path: string; role: Role }) {
                             value={each.role}
                             onChange={event =>
                               change(
-                                put(`${props.path}/members/${each.id}`, {
+                                put(`/api/members/${each.id}`, {
                                   role: event.currentTarget.value,
                                 }),
                               ).catch((error: Error) => {
@@ -406,7 +392,7 @@ function TeamSection(props: { path: string; role: Role }) {
                             </Act>
                             <Act
                               run={() =>
-                                change(remove(`${props.path}/members/${each.id}`))
+                                change(remove(`/api/members/${each.id}`))
                               }
                               kind="danger"
                               confirm={`Remove ${each.name} from this project?`}
@@ -431,7 +417,7 @@ function TeamSection(props: { path: string; role: Role }) {
                         <Show when={changes()}>
                           <Act
                             run={() =>
-                              change(remove(`${props.path}/invites/${each.id}`))
+                              change(remove(`/api/invites/${each.id}`))
                             }
                             kind="danger"
                           >
@@ -500,7 +486,7 @@ function TeamSection(props: { path: string; role: Role }) {
 }
 
 /** What counts as a visit and as being active, and what the funnels are. */
-function Meaning(props: { path: string; config: Config }) {
+function Meaning(props: { config: Config }) {
   const [draft, setDraft] = createSignal(structuredClone(props.config))
   const [saved, setSaved] = createSignal(false)
   function change(changes: Partial<Config>) {
@@ -527,7 +513,7 @@ function Meaning(props: { path: string; config: Config }) {
     })
   }
   async function save() {
-    await put(`${props.path}/config`, draft())
+    await put("/api/config", draft())
     setSaved(true)
   }
   return (
@@ -732,44 +718,5 @@ function Meaning(props: { path: string; config: Config }) {
         </Show>
       </p>
     </>
-  )
-}
-
-function NewProject() {
-  const [slug, setSlug] = createSignal("")
-  const [name, setName] = createSignal("")
-  async function make() {
-    await post("/api/projects", { slug: slug(), name: name() })
-    location.assign(`/p/${slug()}/settings`)
-  }
-  return (
-    <section>
-      <h2>Another product</h2>
-      <p>A project has its own database, clients, team and funnels.</p>
-      <div class="row end">
-        <label class="field">
-          Name
-          <input
-            type="text"
-            maxlength="60"
-            value={name()}
-            onInput={event => setName(event.currentTarget.value)}
-          />
-        </label>
-        <label class="field">
-          Short name, for addresses
-          <input
-            type="text"
-            maxlength="40"
-            pattern="[a-z0-9-]+"
-            value={slug()}
-            onInput={event => setSlug(event.currentTarget.value)}
-          />
-        </label>
-        <Act run={make} disabled={!slug().trim() || !name().trim()}>
-          Make a project
-        </Act>
-      </div>
-    </section>
   )
 }

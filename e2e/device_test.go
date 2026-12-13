@@ -64,7 +64,7 @@ func TestDevices(t *testing.T) {
 	)
 
 	const days = "from=2026-11-01&to=2026-11-20"
-	got := read[overviewDevices](s.owner, "/api/projects/shop/overview?"+days)
+	got := read[overviewDevices](s.owner, "/api/overview?"+days)
 	expectJSON(t, "in a hand, on a desk, the rest", got.Devices, `[`+
 		`{"Device":"phone","Visitors":2,"DAU":0,"MAU":0},`+
 		`{"Device":"tablet","Visitors":2,"DAU":1,"MAU":1},`+
@@ -85,13 +85,13 @@ func TestDevices(t *testing.T) {
 	expect(t, "active on a tablet", tablets.MAU, 1)
 
 	first := map[string]int{}
-	for _, row := range read[attribution](s.owner, "/api/projects/shop/attribution?by=device&"+days).Rows {
+	for _, row := range read[attribution](s.owner, "/api/attribution?by=device&"+days).Rows {
 		first[row.Origin] = row.People[0]
 	}
 	expectJSON(t, "by the device they first came on", first,
 		`{"desktop":1,"other":1,"phone":2,"tablet":2,"tv":1}`)
 
-	wrong := s.send(s.web, "/v1/events", object{"events": []object{{
+	wrong := s.send(s.web, "/v1/in", object{"events": []object{{
 		"id": "fridge", "name": "page_viewed", "visitor": "v1", "device": "fridge",
 	}}})
 	expect(t, "a device there is not", wrong.status, http.StatusBadRequest)
@@ -125,7 +125,7 @@ func TestOnlineDevices(t *testing.T) {
 	s.here(s.phones, object{"install": "i1", "os": "macos"})
 	s.here(s.phones, object{"install": "i2", "os": "android"})
 
-	got := read[onlineDevices](s.owner, "/api/projects/shop/online")
+	got := read[onlineDevices](s.owner, "/api/online")
 	expectJSON(t, "everyone, by device", got.Devices, `[`+
 		`{"Device":"","People":1},{"Device":"desktop","People":1},`+
 		`{"Device":"phone","People":1},{"Device":"tablet","People":1}]`)
@@ -136,6 +136,6 @@ func TestOnlineDevices(t *testing.T) {
 		`"Devices":[{"Device":"phone","People":1},{"Device":"tablet","People":1}]}]`)
 	expect(t, "rows say it too", len(got.Rows), 4)
 
-	wrong := s.send(s.phones, "/v1/online", object{"install": "i1", "device": "fridge"})
+	wrong := s.send(s.phones, "/v1/here", object{"install": "i1", "device": "fridge"})
 	expect(t, "a device there is not", wrong.status, http.StatusBadRequest)
 }

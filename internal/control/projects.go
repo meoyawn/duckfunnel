@@ -17,24 +17,20 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/meoyawn/duckfunnel/internal/domain"
 )
 
-// ErrLastOwner means a project would be left without an owner.
+// ErrLastOwner means the project would be left without an owner.
 var ErrLastOwner = errors.New("the project needs an owner")
 
 // ErrTaken means a name is already used.
 var ErrTaken = errors.New("the name is already used")
 
-var slugPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
-
 var clientName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// Project is one product whose events are kept together.
+// Project is the one product whose events this installation keeps.
 type Project struct {
 	ID     string
-	Slug   string
 	Name   string
 	Config domain.Config
 	// Logo tells the project's logo from the one before; empty when it has none.
@@ -50,47 +46,28 @@ func (p *Project) HashEmail(email string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// NewProject makes a project; the owner may be empty when an invite will bring one.
-func (s *Store) NewProject(ctx context.Context, slug, name, ownerID string) (*Project, error) {
-	if !slugPattern.MatchString(slug) {
-		return nil, fmt.Errorf("project slug %q must be lowercase letters, digits and dashes, 40 at most", slug)
+// ensureProject creates the single project row on a fresh installation.
+func (s *Store) ensureProject(ctx context.Context) error {
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM projects").Scan(&count); err != nil {
+		return fmt.Errorf("check project: %w", err)
 	}
-	// A project is found by its ID or its slug, so a slug must not look like an ID.
-	if _, err := uuid.Parse(slug); err == nil {
-		return nil, fmt.Errorf("project slug %q looks like an ID", slug)
+	if count > 0 {
+		return nil
 	}
-	name, err := projectName(name)
-	if err != nil {
-		return nil, err
-	}
-	project := &Project{
-		ID: newID(), Slug: slug, Name: name, Config: domain.DefaultConfig(),
-		emailKey: make([]byte, secretBytes),
-	}
+	emailKey := make([]byte, secretBytes)
 	// crypto/rand never returns an error.
-	_, _ = rand.Read(project.emailKey)
-	config, err := json.Marshal(project.Config)
+	_, _ = rand.Read(emailKey)
+	config, err := json.Marshal(domain.DefaultConfig())
 	if err != nil {
-		return nil, fmt.Errorf("encode config: %w", err)
+		return fmt.Errorf("encode config: %w", err)
 	}
-	now := s.now().Unix()
-	err = s.transact(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?)",
-			project.ID, slug, project.Name, string(config), project.emailKey, now)
-		if err != nil {
-			return taken(err, slug)
-		}
-		if ownerID == "" {
-			return nil
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO members VALUES (?, ?, ?, ?)",
-			project.ID, ownerID, domain.RoleOwner().String(), now)
-		return err
-	})
+	_, err = s.db.ExecContext(ctx, "INSERT OR IGNORE INTO projects VALUES (?, ?, ?, ?, ?, ?)",
+		newID(), "default", "duckfunnel", string(config), emailKey, s.now().Unix())
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("create project: %w", err)
 	}
-	return project, nil
+	return nil
 }
 
 func projectName(name string) (string, error) {
@@ -110,39 +87,39 @@ func taken(err error, name string) error {
 }
 
 const (
-	projectColumns = "p.id, p.slug, p.name, p.config, p.email_key, coalesce(l.version, '')"
+	projectColumns = "p.id, p.name, p.config, p.email_key, coalesce(l.version, '')"
 	projectTables  = "projects AS p LEFT JOIN logos AS l ON l.project_id IS p.id"
-	selectProject  = "SELECT " + projectColumns + " FROM " + projectTables + " "
+	selectProject  = "SELECT " + projectColumns + " FROM " + projectTables + " ORDER BY p.created LIMIT 1"
 )
 
-// scanProject reads a project's columns, and whatever is selected after them.
 func scanProject(row scanner, project *Project, more ...any) error {
 	var config string
-	columns := []any{&project.ID, &project.Slug, &project.Name, &config, &project.emailKey, &project.Logo}
+	columns := []any{&project.ID, &project.Name, &config, &project.emailKey, &project.Logo}
 	if err := row.Scan(append(columns, more...)...); err != nil {
 		return err
 	}
 	return json.Unmarshal([]byte(config), &project.Config)
 }
 
-// Projects lists every project.
-func (s *Store) Projects(ctx context.Context) ([]Project, error) {
-	return list(ctx, s.db, selectProject+"ORDER BY p.created", nil,
-		func(rows *sql.Rows, each *Project) error { return scanProject(rows, each) })
-}
-
-// Project reads a project by ID or slug.
-func (s *Store) Project(ctx context.Context, key string) (*Project, error) {
+// Project reads the installation's project.
+func (s *Store) Project(ctx context.Context) (*Project, error) {
 	project := &Project{}
-	row := s.db.QueryRowContext(ctx, selectProject+"WHERE p.id IS ? OR p.slug IS ?", key, key)
-	if err := scanProject(row, project); err != nil {
+	if err := scanProject(s.db.QueryRowContext(ctx, selectProject), project); err != nil {
 		return nil, missing(err)
 	}
 	return project, nil
 }
 
+func (s *Store) projectID(ctx context.Context) (string, error) {
+	var id string
+	if err := s.db.QueryRowContext(ctx, "SELECT id FROM projects ORDER BY created LIMIT 1").Scan(&id); err != nil {
+		return "", missing(err)
+	}
+	return id, nil
+}
+
 // SaveConfig replaces what the project's reports mean.
-func (s *Store) SaveConfig(ctx context.Context, projectID string, config domain.Config) error {
+func (s *Store) SaveConfig(ctx context.Context, config domain.Config) error {
 	if err := config.Validate(); err != nil {
 		return err
 	}
@@ -150,62 +127,81 @@ func (s *Store) SaveConfig(ctx context.Context, projectID string, config domain.
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	return affected(s.db.ExecContext(ctx, "UPDATE projects SET config = ? WHERE id IS ?", string(text), projectID))
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return err
+	}
+	return affected(s.db.ExecContext(ctx, "UPDATE projects SET config = ? WHERE id IS ?", string(text), id))
 }
 
-// Rename changes what the project is called; its slug and ID stay.
-func (s *Store) Rename(ctx context.Context, projectID, name string) error {
+// Rename changes what the project is called.
+func (s *Store) Rename(ctx context.Context, name string) error {
 	name, err := projectName(name)
 	if err != nil {
 		return err
 	}
-	return affected(s.db.ExecContext(ctx, "UPDATE projects SET name = ? WHERE id IS ?", name, projectID))
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return err
+	}
+	return affected(s.db.ExecContext(ctx, "UPDATE projects SET name = ? WHERE id IS ?", name, id))
 }
 
-// Logo reads a project's logo.
-func (s *Store) Logo(ctx context.Context, projectID string) (string, error) {
+// Logo reads the project's logo.
+func (s *Store) Logo(ctx context.Context) (string, error) {
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return "", err
+	}
 	var svg string
-	err := s.db.QueryRowContext(ctx, "SELECT svg FROM logos WHERE project_id IS ?", projectID).Scan(&svg)
+	err = s.db.QueryRowContext(ctx, "SELECT svg FROM logos WHERE project_id IS ?", id).Scan(&svg)
 	return svg, missing(err)
 }
 
-// SaveLogo replaces a project's logo.
-func (s *Store) SaveLogo(ctx context.Context, projectID string, logo domain.Logo) error {
+// SaveLogo replaces the project's logo.
+func (s *Store) SaveLogo(ctx context.Context, logo domain.Logo) error {
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return err
+	}
 	const versionBytes = 8
 	version := hex.EncodeToString(digest(logo.String())[:versionBytes])
 	return affected(s.db.ExecContext(ctx, `
 		INSERT INTO logos VALUES (?, ?, ?)
 		ON CONFLICT (project_id) DO UPDATE SET svg = excluded.svg, version = excluded.version`,
-		projectID, logo.String(), version))
+		id, logo.String(), version))
 }
 
-// RemoveLogo takes a project's logo away.
-func (s *Store) RemoveLogo(ctx context.Context, projectID string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM logos WHERE project_id IS ?", projectID))
+// RemoveLogo takes the project's logo away.
+func (s *Store) RemoveLogo(ctx context.Context) error {
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return err
+	}
+	return affected(s.db.ExecContext(ctx, "DELETE FROM logos WHERE project_id IS ?", id))
 }
 
-// Membership is a project and what a user may do in it.
+// Membership is the project and what a user may do in it.
 type Membership struct {
 	Project Project
 	Role    domain.Role
 }
 
-// Memberships lists a user's projects.
-func (s *Store) Memberships(ctx context.Context, userID string) ([]Membership, error) {
-	return list(ctx, s.db, "SELECT "+projectColumns+", m.role FROM "+projectTables+
-		" JOIN members AS m ON m.project_id IS p.id WHERE m.user_id IS ? ORDER BY p.created", []any{userID},
-		func(rows *sql.Rows, each *Membership) error {
-			var role string
-			if err := scanProject(rows, &each.Project, &role); err != nil {
-				return err
-			}
-			var err error
-			each.Role, err = domain.NewRoleFromValue(role)
-			return err
-		})
+// Membership reads the user's membership in the project; ErrNotFound when they are not on the team.
+func (s *Store) Membership(ctx context.Context, userID string) (*Membership, error) {
+	found := &Membership{}
+	var role string
+	row := s.db.QueryRowContext(ctx, "SELECT "+projectColumns+", m.role FROM "+projectTables+
+		" JOIN members AS m ON m.project_id IS p.id WHERE m.user_id IS ? ORDER BY p.created LIMIT 1", userID)
+	if err := scanProject(row, &found.Project, &role); err != nil {
+		return nil, missing(err)
+	}
+	var err error
+	found.Role, err = domain.NewRoleFromValue(role)
+	return found, err
 }
 
-// Member is a user in a project.
+// Member is a user on the team.
 type Member struct {
 	UserID string
 	Name   string
@@ -213,11 +209,15 @@ type Member struct {
 	Joined time.Time
 }
 
-// Members lists a project's team.
-func (s *Store) Members(ctx context.Context, projectID string) ([]Member, error) {
+// Members lists the team.
+func (s *Store) Members(ctx context.Context) ([]Member, error) {
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return list(ctx, s.db, `
 		SELECT u.id, u.name, m.role, m.created FROM members AS m JOIN users AS u ON u.id IS m.user_id
-		WHERE m.project_id IS ? ORDER BY m.created`, []any{projectID},
+		WHERE m.project_id IS ? ORDER BY m.created`, []any{id},
 		func(rows *sql.Rows, each *Member) error {
 			var role string
 			var joined int64
@@ -232,26 +232,34 @@ func (s *Store) Members(ctx context.Context, projectID string) ([]Member, error)
 }
 
 // SetRole changes what a member may do.
-func (s *Store) SetRole(ctx context.Context, projectID, userID string, role domain.Role) error {
+func (s *Store) SetRole(ctx context.Context, userID string, role domain.Role) error {
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return err
+	}
 	return s.transact(ctx, func(tx *sql.Tx) error {
 		err := affected(tx.ExecContext(ctx, "UPDATE members SET role = ? WHERE project_id IS ? AND user_id IS ?",
-			role.String(), projectID, userID))
+			role.String(), id, userID))
 		if err != nil {
 			return err
 		}
-		return ownerLeft(ctx, tx, projectID)
+		return ownerLeft(ctx, tx, id)
 	})
 }
 
-// RemoveMember takes a user out of a project.
-func (s *Store) RemoveMember(ctx context.Context, projectID, userID string) error {
+// RemoveMember takes a user off the team.
+func (s *Store) RemoveMember(ctx context.Context, userID string) error {
+	id, err := s.projectID(ctx)
+	if err != nil {
+		return err
+	}
 	return s.transact(ctx, func(tx *sql.Tx) error {
 		err := affected(tx.ExecContext(ctx, "DELETE FROM members WHERE project_id IS ? AND user_id IS ?",
-			projectID, userID))
+			id, userID))
 		if err != nil {
 			return err
 		}
-		return ownerLeft(ctx, tx, projectID)
+		return ownerLeft(ctx, tx, id)
 	})
 }
 
@@ -268,21 +276,11 @@ func ownerLeft(ctx context.Context, tx *sql.Tx, projectID string) error {
 	return nil
 }
 
-// clientSeparator is in neither a project's ID nor a client's name.
-const clientSeparator = "."
-
-// ClientProject reads the project out of a client's ID, so an event finds its database by the ID alone.
-func ClientProject(clientID string) (string, bool) {
-	project, name, ok := strings.Cut(clientID, clientSeparator)
-	return project, ok && clientName.MatchString(name) && uuid.Validate(project) == nil
-}
-
-// Client is something that sends events: a website, an app, a backend. Its ID is its project's and its name.
+// Client is something that sends events: a website, an app, a backend.
 type Client struct {
-	ID        string
-	ProjectID string
-	Name      string
-	Kind      domain.ClientKind
+	ID   string
+	Name string
+	Kind domain.ClientKind
 	// Events are the only ones a public client may send.
 	Events  []string
 	Created time.Time
@@ -293,12 +291,16 @@ type Client struct {
 
 // NewClient makes a client and returns its secret, which is not kept.
 func (s *Store) NewClient(
-	ctx context.Context, projectID, name string, kind domain.ClientKind, events []string,
+	ctx context.Context, name string, kind domain.ClientKind, events []string,
 ) (*Client, string, error) {
 	if !clientName.MatchString(name) {
 		return nil, "", fmt.Errorf("client name %q must be lowercase letters, digits and dashes, 32 at most", name)
 	}
 	if err := validAllowed(kind, events); err != nil {
+		return nil, "", err
+	}
+	projectID, err := s.projectID(ctx)
+	if err != nil {
 		return nil, "", err
 	}
 	text, err := json.Marshal(events)
@@ -307,7 +309,7 @@ func (s *Store) NewClient(
 	}
 	secret, now := newSecret("dfk_"), s.now()
 	client := &Client{
-		ID: projectID + clientSeparator + name, ProjectID: projectID, Name: name, Kind: kind, Events: events,
+		ID: name, Name: name, Kind: kind, Events: events,
 		Created: now.UTC(), secret: digest(secret),
 	}
 	_, err = s.db.ExecContext(ctx, "INSERT INTO clients VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
@@ -331,10 +333,10 @@ func validAllowed(kind domain.ClientKind, events []string) error {
 }
 
 // RotateClient gives a client a new secret; the old one stops working.
-func (s *Store) RotateClient(ctx context.Context, projectID, id string) (string, error) {
+func (s *Store) RotateClient(ctx context.Context, id string) (string, error) {
 	secret := newSecret("dfk_")
 	err := affected(s.db.ExecContext(ctx,
-		"UPDATE clients SET secret = ?, revoked = NULL WHERE project_id IS ? AND id IS ?", digest(secret), projectID, id))
+		"UPDATE clients SET secret = ?, revoked = NULL WHERE id IS ?", digest(secret), id))
 	if err != nil {
 		return "", err
 	}
@@ -354,18 +356,18 @@ func (s *Store) SetClientEvents(ctx context.Context, client *Client, events []st
 }
 
 // RevokeClient stops a client's events.
-func (s *Store) RevokeClient(ctx context.Context, projectID, id string) error {
-	return affected(s.db.ExecContext(ctx, "UPDATE clients SET revoked = ? WHERE project_id IS ? AND id IS ?",
-		s.now().Unix(), projectID, id))
+func (s *Store) RevokeClient(ctx context.Context, id string) error {
+	return affected(s.db.ExecContext(ctx, "UPDATE clients SET revoked = ? WHERE id IS ?",
+		s.now().Unix(), id))
 }
 
-const clientColumns = "SELECT id, project_id, name, kind, secret, events, created, revoked, used FROM clients WHERE "
+const clientColumns = "SELECT id, name, kind, secret, events, created, revoked, used FROM clients "
 
 func scanClient(row scanner, client *Client) error {
 	var kind, events string
 	var created int64
 	var revoked, used sql.NullInt64
-	err := row.Scan(&client.ID, &client.ProjectID, &client.Name, &kind, &client.secret, &events, &created, &revoked, &used)
+	err := row.Scan(&client.ID, &client.Name, &kind, &client.secret, &events, &created, &revoked, &used)
 	if err != nil {
 		return err
 	}
@@ -381,16 +383,16 @@ func scanClient(row scanner, client *Client) error {
 	return err
 }
 
-// Clients lists a project's clients.
-func (s *Store) Clients(ctx context.Context, projectID string) ([]Client, error) {
-	return list(ctx, s.db, clientColumns+"project_id IS ? ORDER BY created", []any{projectID},
+// Clients lists every client.
+func (s *Store) Clients(ctx context.Context) ([]Client, error) {
+	return list(ctx, s.db, clientColumns+"ORDER BY created", nil,
 		func(rows *sql.Rows, each *Client) error { return scanClient(rows, each) })
 }
 
-// Client reads one client of a project.
-func (s *Store) Client(ctx context.Context, projectID, id string) (*Client, error) {
+// Client reads one client.
+func (s *Store) Client(ctx context.Context, id string) (*Client, error) {
 	client := &Client{}
-	row := s.db.QueryRowContext(ctx, clientColumns+"project_id IS ? AND id IS ?", projectID, id)
+	row := s.db.QueryRowContext(ctx, clientColumns+"WHERE id IS ?", id)
 	if err := scanClient(row, client); err != nil {
 		return nil, missing(err)
 	}

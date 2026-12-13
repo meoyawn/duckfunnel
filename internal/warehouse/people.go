@@ -156,7 +156,11 @@ func (w *Warehouse) Person(ctx context.Context, id uuid.UUID) (*Person, error) {
 // Hide takes a person out of the reports, or puts them back.
 func (w *Warehouse) Hide(ctx context.Context, id uuid.UUID, hidden bool) error {
 	return w.change(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE people SET hidden = ? WHERE id = ?::UUID", hidden, id.String()); err != nil {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE people SET hidden = ?
+			WHERE id = coalesce((SELECT m.into_person FROM merges AS m WHERE m.person = ?::UUID), ?::UUID)`,
+			hidden, id.String(), id.String())
+		if err != nil {
 			return fmt.Errorf("hide person %s: %w", id, err)
 		}
 		return nil

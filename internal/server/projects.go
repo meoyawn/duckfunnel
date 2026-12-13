@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -16,60 +15,15 @@ import (
 func nowUTC() time.Time { return time.Now().UTC() }
 
 func (s *Server) routeProjects(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/projects", s.handle(s.newProject))
-	mux.HandleFunc("PUT /api/projects/{project}", s.handle(s.renameProject))
-	mux.HandleFunc("GET /api/projects/{project}/logo", s.readLogo)
-	mux.HandleFunc("PUT /api/projects/{project}/logo", s.handle(s.saveLogo))
-	mux.HandleFunc("DELETE /api/projects/{project}/logo", s.handle(s.removeLogo))
-	mux.HandleFunc("GET /api/projects/{project}/config", s.handle(s.readConfig))
-	mux.HandleFunc("PUT /api/projects/{project}/config", s.handle(s.saveConfig))
-	mux.HandleFunc("GET /api/projects/{project}/people/{person}", s.handle(s.readPerson))
-	mux.HandleFunc("POST /api/projects/{project}/people/find", s.handle(s.findPerson))
-	mux.HandleFunc("POST /api/projects/{project}/people/{person}/hide", s.handle(s.hidePerson))
-}
-
-type newProjectRequest struct {
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-}
-
-func (s *Server) newProject(_ http.ResponseWriter, r *http.Request) (any, error) {
-	user, err := s.user(r)
-	if err != nil {
-		return nil, err
-	}
-	body, err := decode[newProjectRequest](r)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.ownsSomething(r.Context(), user.ID); err != nil {
-		return nil, err
-	}
-	project, err := s.control.NewProject(r.Context(), body.Slug, body.Name, user.ID)
-	if errors.Is(err, control.ErrTaken) {
-		return nil, err
-	}
-	if err != nil {
-		return nil, refuse(http.StatusBadRequest, "%v", err)
-	}
-	if _, err := s.warehouse(r.Context(), project.ID); err != nil {
-		return nil, err
-	}
-	return newProjectAnswer(*project, domain.RoleOwner()), nil
-}
-
-// ownsSomething keeps guests from filling the server with projects.
-func (s *Server) ownsSomething(ctx context.Context, userID string) error {
-	memberships, err := s.control.Memberships(ctx, userID)
-	if err != nil {
-		return err
-	}
-	for _, each := range memberships {
-		if each.Role == domain.RoleOwner() {
-			return nil
-		}
-	}
-	return refuse(http.StatusForbidden, "only someone who owns a project may add another")
+	mux.HandleFunc("PUT /api/project", s.handle(s.renameProject))
+	mux.HandleFunc("GET /api/logo", s.readLogo)
+	mux.HandleFunc("PUT /api/logo", s.handle(s.saveLogo))
+	mux.HandleFunc("DELETE /api/logo", s.handle(s.removeLogo))
+	mux.HandleFunc("GET /api/config", s.handle(s.readConfig))
+	mux.HandleFunc("PUT /api/config", s.handle(s.saveConfig))
+	mux.HandleFunc("GET /api/people/{person}", s.handle(s.readPerson))
+	mux.HandleFunc("POST /api/people/find", s.handle(s.findPerson))
+	mux.HandleFunc("POST /api/people/{person}/hide", s.handle(s.hidePerson))
 }
 
 type renameRequest struct {
@@ -77,15 +31,14 @@ type renameRequest struct {
 }
 
 func (s *Server) renameProject(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
 	body, err := decode[renameRequest](r)
 	if err != nil {
 		return nil, err
 	}
-	err = s.control.Rename(r.Context(), membership.Project.ID, body.Name)
+	err = s.control.Rename(r.Context(), body.Name)
 	if err != nil && !errors.Is(err, control.ErrNotFound) {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
@@ -99,7 +52,7 @@ func (s *Server) readLogo(w http.ResponseWriter, r *http.Request) {
 		s.answerError(w, r, err)
 		return
 	}
-	svg, err := s.control.Logo(r.Context(), membership.Project.ID)
+	svg, err := s.control.Logo(r.Context())
 	if err != nil {
 		s.answerError(w, r, err)
 		return
@@ -119,8 +72,7 @@ type logoRequest struct {
 }
 
 func (s *Server) saveLogo(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
 	body, err := decode[logoRequest](r)
@@ -131,15 +83,14 @@ func (s *Server) saveLogo(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	return done{}, s.control.SaveLogo(r.Context(), membership.Project.ID, logo)
+	return done{}, s.control.SaveLogo(r.Context(), logo)
 }
 
 func (s *Server) removeLogo(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
-	return done{}, s.control.RemoveLogo(r.Context(), membership.Project.ID)
+	return done{}, s.control.RemoveLogo(r.Context())
 }
 
 func (s *Server) readConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -151,8 +102,7 @@ func (s *Server) readConfig(_ http.ResponseWriter, r *http.Request) (any, error)
 }
 
 func (s *Server) saveConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
 	config, err := decode[domain.Config](r)
@@ -162,17 +112,16 @@ func (s *Server) saveConfig(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err := config.Validate(); err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	return done{}, s.control.SaveConfig(r.Context(), membership.Project.ID, config)
+	return done{}, s.control.SaveConfig(r.Context(), config)
 }
 
-// viewing is a project's events, for someone who may read them.
+// viewing is the project and its events, for someone who may read them.
 func (s *Server) viewing(r *http.Request) (*control.Membership, *warehouse.Warehouse, error) {
 	_, membership, err := s.member(r, domain.RoleViewer())
 	if err != nil {
 		return nil, nil, err
 	}
-	open, err := s.warehouse(r.Context(), membership.Project.ID)
-	return membership, open, err
+	return membership, s.warehouse, nil
 }
 
 func (s *Server) readPerson(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -238,8 +187,7 @@ type hidePersonRequest struct {
 }
 
 func (s *Server) hidePerson(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
 	body, err := decode[hidePersonRequest](r)
@@ -250,9 +198,5 @@ func (s *Server) hidePerson(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, refuse(http.StatusNotFound, "there is no such person")
 	}
-	open, err := s.warehouse(r.Context(), membership.Project.ID)
-	if err != nil {
-		return nil, err
-	}
-	return done{}, open.Hide(r.Context(), id, body.Hidden)
+	return done{}, s.warehouse.Hide(r.Context(), id, body.Hidden)
 }

@@ -4,7 +4,7 @@ Product analytics in one binary: who came, from where, who signed up, who paid, 
 
 It follows one person through a website, an app and a backend, so a funnel can start with a first
 visit and end with a payment, and a campaign is measured in money. Events are kept in
-[DuckDB](https://duckdb.org), one file per project; projects, people's access and settings in SQLite.
+[DuckDB](https://duckdb.org); the project's settings, clients and team in SQLite.
 The same binary takes events, serves the
 dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
 
@@ -17,7 +17,7 @@ dashboard and answers AI agents over [MCP](https://modelcontextprotocol.io).
   system and device
 - **Online now**: who has the website or the app in front of them, and on which device and system
 - **Retention** by week
-- **Several projects**, each with its own name, logo (SVG), database, clients and team
+- **One installation, one project**, with its own name, logo (SVG), database, clients and team
 - **An owner key** your password manager fills; **invite links and passkeys** for a team, and not a
   passkey prompt in sight until someone has one
 - **MCP** with OAuth: ready-made reports, and read-only SQL on a copy of the events
@@ -30,26 +30,26 @@ arm64; glibc 2.39 or newer), or build it: [mise](https://mise.jdx.dev) pins ever
 
 ```sh
 duckfunnel serve --data /var/lib/duckfunnel --base https://analytics.example.com --trust-proxy
-duckfunnel project --data /var/lib/duckfunnel --slug shop --name Shop
-duckfunnel owner --data /var/lib/duckfunnel --project shop
+duckfunnel name --data /var/lib/duckfunnel --name Shop
+duckfunnel owner --data /var/lib/duckfunnel
 ```
 
 It listens on `127.0.0.1:8790`; put a proxy with TLS in front of it. `owner` prints the owner key:
 sign in with it, and the rest is in the dashboard. Run again, it replaces the key, and ends the
 sessions, passkeys, tokens and unused invites the old one could have made. `--trust-proxy` reads
-callers' addresses, which only rate limits use, from `X-Forwarded-For`. Every command but `serve`
-works while the server runs.
+callers' addresses, which rate limits and reviewer filtering use, from `X-Forwarded-For`. Every
+command but `serve` works while the server runs.
 
 Every night, and on `SIGUSR1`, it copies each database next to itself: `control.backup.sqlite` and
-`projects/<id>/backups/events.duckdb`. Copy those elsewhere, not the live files.
+`backups/events.duckdb`. Copy those elsewhere, not the live files.
 
 ## Send events
 
-Make a client for each part of the product, under Settings or with `duckfunnel client`. It gets an ID,
-`<project>.<name>`, and a secret, and sends them as HTTP Basic credentials:
+Make a client for each part of the product, under Settings or with `duckfunnel client`. It gets an ID
+and a secret, and sends them as HTTP Basic credentials:
 
 ```sh
-curl https://analytics.example.com/v1/events --user "$CLIENT_ID:$CLIENT_SECRET" --json '{
+curl https://analytics.example.com/v1/in --user "$CLIENT_ID:$CLIENT_SECRET" --json '{
   "events": [{"id": "1", "name": "page_viewed", "visitor": "v1", "url": "https://shop.example/?utm_source=news"}]
 }'
 ```
@@ -82,7 +82,7 @@ person, past events included; two accounts are never joined. Only a keyed hash o
 
 ### Who is online
 
-`POST /v1/online`, once a minute while someone has the product in front of them, makes them online
+`POST /v1/here` (alias `/v1/online`), once a minute while someone has the product in front of them, makes them online
 until two and a half minutes after the last one. It is kept in memory and is not an event.
 
 ## Develop

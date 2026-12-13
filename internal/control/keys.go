@@ -9,13 +9,17 @@ import (
 	"github.com/meoyawn/duckfunnel/internal/domain"
 )
 
-// NewOwnerKey gives a project's owner a key to sign in with, and makes the owner the first time.
+// NewOwnerKey gives the owner a key to sign in with, and makes the owner the first time.
 //
 // A key is replaced when it may have leaked, so whatever it could have opened or made goes with it: the owner's
-// sessions, passkeys and tokens, and the project's unused invites.
-func (s *Store) NewOwnerKey(ctx context.Context, projectID string) (string, error) {
+// sessions, passkeys and tokens, and unused invites.
+func (s *Store) NewOwnerKey(ctx context.Context) (string, error) {
+	projectID, err := s.projectID(ctx)
+	if err != nil {
+		return "", err
+	}
 	key, now := newSecret("dfk_"), s.now().Unix()
-	err := s.transact(ctx, func(tx *sql.Tx) error {
+	err = s.transact(ctx, func(tx *sql.Tx) error {
 		var id string
 		err := tx.QueryRowContext(ctx, `
 			SELECT m.user_id FROM keys AS k JOIN members AS m ON m.user_id IS k.user_id

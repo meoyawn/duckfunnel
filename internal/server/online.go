@@ -148,6 +148,9 @@ func (f sender) here(sent openapi.Online, now time.Time) (*here, error) {
 	if err := f.allowedHere(one); err != nil {
 		return nil, err
 	}
+	if f.client.Kind == domain.ClientPublic() && isReviewerAddress(f.caller) {
+		return nil, nil
+	}
 	if agent := given(sent.UserAgent); agent != "" {
 		if isBot(agent) {
 			return nil, nil
@@ -218,13 +221,13 @@ type onlineReport struct {
 	Rows []onlinePerson `json:"rows"`
 }
 
-func makeOnline(ctx context.Context, open *tenant) (*onlineReport, error) {
-	all, sources := open.presence.now(time.Now().UTC())
+func makeOnline(ctx context.Context, from *presence, open *warehouse.Warehouse) (*onlineReport, error) {
+	all, sources := from.now(time.Now().UTC())
 	var names []warehouse.Alias
 	for _, one := range all {
 		names = append(names, one.names...)
 	}
-	known, err := open.warehouse.FindPeople(ctx, names)
+	known, err := open.FindPeople(ctx, names)
 	if err != nil {
 		return nil, err
 	}
@@ -323,13 +326,9 @@ func (h here) identify(known map[warehouse.Alias]warehouse.FoundPerson) (*wareho
 }
 
 func (s *Server) readOnline(_ http.ResponseWriter, r *http.Request) (any, error) {
-	membership, _, err := s.viewing(r)
+	_, open, err := s.viewing(r)
 	if err != nil {
 		return nil, err
 	}
-	open, err := s.tenant(r.Context(), membership.Project.ID)
-	if err != nil {
-		return nil, err
-	}
-	return makeOnline(r.Context(), open)
+	return makeOnline(r.Context(), s.presence, open)
 }

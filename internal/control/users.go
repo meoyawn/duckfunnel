@@ -174,8 +174,12 @@ type Link struct {
 	Expires     time.Time
 }
 
-// NewInvite makes a link that lets someone join a project.
-func (s *Store) NewInvite(ctx context.Context, projectID string, role domain.Role, label string) (string, error) {
+// NewInvite makes a link that lets someone join the project.
+func (s *Store) NewInvite(ctx context.Context, role domain.Role, label string) (string, error) {
+	projectID, err := s.projectID(ctx)
+	if err != nil {
+		return "", err
+	}
 	return s.newLink(ctx, domain.LinkInvite(), projectID, role.String(), nil, label)
 }
 
@@ -233,15 +237,17 @@ func (s *Store) Link(ctx context.Context, token string) (*Link, error) {
 	return link, nil
 }
 
-// Invites lists a project's unused invites.
-func (s *Store) Invites(ctx context.Context, projectID string) ([]Link, error) {
-	return list(ctx, s.db, linkColumns+"l.project_id IS ? ORDER BY l.created DESC",
-		[]any{s.now().Unix(), projectID}, func(rows *sql.Rows, each *Link) error { return scanLink(rows, each) })
+// Invites lists unused invites.
+func (s *Store) Invites(ctx context.Context) ([]Link, error) {
+	return list(ctx, s.db, linkColumns+"l.kind IS ? ORDER BY l.created DESC",
+		[]any{s.now().Unix(), domain.LinkInvite().String()},
+		func(rows *sql.Rows, each *Link) error { return scanLink(rows, each) })
 }
 
 // DeleteInvite takes an unused invite back.
-func (s *Store) DeleteInvite(ctx context.Context, projectID, id string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM links WHERE project_id IS ? AND id IS ?", projectID, id))
+func (s *Store) DeleteInvite(ctx context.Context, id string) error {
+	return affected(s.db.ExecContext(ctx, "DELETE FROM links WHERE kind IS ? AND id IS ?",
+		domain.LinkInvite().String(), id))
 }
 
 // Redeem uses a link up: it saves the passkey, for a new user when the link is an invite, and joins the project.
@@ -315,17 +321,17 @@ func join(ctx context.Context, tx *sql.Tx, link takenLink, userID string, now in
 	return nil
 }
 
-// AnyOwner is the first owner of a project, for the command line; the way back in when every passkey is lost.
-func (s *Store) AnyOwner(ctx context.Context, projectID string) (*User, error) {
+// AnyOwner is the first owner, for the command line; the way back in when every passkey is lost.
+func (s *Store) AnyOwner(ctx context.Context) (*User, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx,
-		"SELECT user_id FROM members WHERE project_id IS ? AND role IS ? ORDER BY created LIMIT 1",
-		projectID, domain.RoleOwner().String()).Scan(&id)
+		"SELECT user_id FROM members WHERE role IS ? ORDER BY created LIMIT 1",
+		domain.RoleOwner().String()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("owner of project %s: %w", projectID, err)
+		return nil, fmt.Errorf("owner: %w", err)
 	}
 	return s.User(ctx, id)
 }

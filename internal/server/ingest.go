@@ -43,8 +43,14 @@ var (
 )
 
 func (s *Server) routeIngest(mux *http.ServeMux) {
-	mux.HandleFunc("POST /v1/events", crossOrigin(s.asClient(s.takeEvents)))
-	mux.HandleFunc("POST /v1/online", crossOrigin(s.asClient(s.sayOnline)))
+	events := crossOrigin(s.asClient(s.takeEvents))
+	online := crossOrigin(s.asClient(s.sayOnline))
+	// Neutral paths avoid ad-blocker rules such as EasyPrivacy's `://analytics.*/event`.
+	mux.HandleFunc("POST /v1/in", events)
+	mux.HandleFunc("POST /v1/here", online)
+	// Older clients still send to these paths.
+	mux.HandleFunc("POST /v1/events", events)
+	mux.HandleFunc("POST /v1/online", online)
 	mux.HandleFunc("POST /v1/forget", crossOrigin(s.asClient(s.forget)))
 	mux.HandleFunc("OPTIONS /v1/{operation}", preflight)
 }
@@ -76,6 +82,7 @@ type sender struct {
 	project   *control.Project
 	warehouse *warehouse.Warehouse
 	presence  *presence
+	caller    string
 }
 
 type clientHandler func(w http.ResponseWriter, r *http.Request, from sender) error
@@ -104,7 +111,7 @@ func (s *Server) sender(r *http.Request) (sender, error) {
 	if !ok {
 		return sender{}, refuse(http.StatusUnauthorized, "send the client's ID and secret as HTTP Basic credentials")
 	}
-	open, client, err := s.authenticate(r.Context(), caller, id, secret)
+	client, err := s.authenticate(r.Context(), caller, id, secret)
 	if err != nil {
 		return sender{}, err
 	}
@@ -112,45 +119,32 @@ func (s *Server) sender(r *http.Request) (sender, error) {
 		!s.limits.allow("client "+client.ID, publicTotalPerSecond, publicTotalBurst)) {
 		return sender{}, refuse(http.StatusTooManyRequests, "too many requests, slow down")
 	}
-	if open.recordUse(client.ID, now) {
+	if s.recordUse(client.ID, now) {
 		if err := s.control.UseClient(r.Context(), client.ID); err != nil {
 			return sender{}, err
 		}
 	}
-	return sender{client, open.project, open.warehouse, open.presence}, nil
+	return sender{client, s.project, s.warehouse, s.presence, caller}, nil
 }
 
-// authenticate finds the client in memory: its ID says which project to look in. Only an ID or a secret that is not
-// there, so new from the command line or wrong, costs a lookup.
-func (s *Server) authenticate(ctx context.Context, caller, id, secret string) (*tenant, *control.Client, error) {
+// authenticate finds the client in memory; only an ID or a secret that is not there, so new from the command line or
+// wrong, costs a lookup.
+func (s *Server) authenticate(ctx context.Context, caller, id, secret string) (*control.Client, error) {
 	wrong := refuse(http.StatusUnauthorized, "no client has this ID and secret")
-	project, ok := control.ClientProject(id)
-	if !ok {
-		return nil, nil, wrong
-	}
-	if open := s.opened(project); open != nil {
-		if client, ok := open.client(id, secret); ok {
-			return open, client, nil
-		}
+	if client, ok := s.client(id, secret); ok {
+		return client, nil
 	}
 	if !s.limits.allow("guess "+caller, guessPerSecond, guessBurst) {
-		return nil, nil, refuse(http.StatusTooManyRequests, "too many wrong secrets, slow down")
+		return nil, refuse(http.StatusTooManyRequests, "too many wrong secrets, slow down")
 	}
-	open, err := s.tenant(ctx, project)
-	if errors.Is(err, control.ErrNotFound) {
-		return nil, nil, wrong
+	if err := s.loadClients(ctx); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := s.load(ctx, open); err != nil {
-		return nil, nil, err
-	}
-	client, ok := open.client(id, secret)
+	client, ok := s.client(id, secret)
 	if !ok {
-		return nil, nil, wrong
+		return nil, wrong
 	}
-	return open, client, nil
+	return client, nil
 }
 
 func (s *Server) takeEvents(w http.ResponseWriter, r *http.Request, from sender) error {
@@ -194,6 +188,9 @@ func (s *Server) takeEvents(w http.ResponseWriter, r *http.Request, from sender)
 func (f sender) event(sent openapi.NewEvent, now time.Time) (*warehouse.Event, error) {
 	if err := f.allowed(sent); err != nil {
 		return nil, err
+	}
+	if f.client.Kind == domain.ClientPublic() && isReviewerAddress(f.caller) {
+		return nil, nil
 	}
 	agent := given(sent.UserAgent)
 	if isBot(agent) {

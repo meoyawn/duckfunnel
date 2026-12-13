@@ -4,13 +4,13 @@ import { FunnelSteps } from "../charts/funnel-steps.tsx"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { Empty, Report } from "../ui.tsx"
 
-export function FunnelPage(props: { slug: string; config: Config }) {
+export function FunnelPage(props: { config: Config }) {
   const [chosen, setChosen] = createSignal("")
   const id = () => chosen() || props.config.funnels[0]?.id || ""
   const data = createMemo(() =>
     id()
       ? get<FunnelReport>(
-          `/api/projects/${props.slug}/funnel?funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
+          `/api/funnel?funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
         )
       : null,
   )

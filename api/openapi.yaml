@@ -8,11 +8,10 @@ info:
     Basic credentials.
 
 
-    A client ID is `<project>.<name>`: it says which project's database the
-    events go to, and the name becomes their source. A `server` client keeps
-    its secret and may say who someone is and what they paid. A `public`
-    client ships in an app, where anyone can read its secret, so it may only
-    send the events it is allowed to, for an install, a limited number of them.
+    A client's name becomes its events' source. A `server` client keeps its
+    secret and may say who someone is and what they paid. A `public` client
+    ships in an app, where anyone can read its secret, so it may only send the
+    events it is allowed to, for an install, a limited number of them.
 
 
     Sending an event again is safe: the same `id` from the same client is
@@ -26,13 +25,14 @@ servers:
 security:
   - client: []
 paths:
-  /v1/events:
+  /v1/in:
     post:
       operationId: sendEvents
       summary: Store events
       description: >-
         Either every event is stored or none. On 429 and 5xx, send them again
         later, with the same IDs. On any other error, they will never be taken.
+        Older clients may still post to `/v1/events`.
       requestBody:
         required: true
         content:
@@ -48,7 +48,7 @@ paths:
                 $ref: "#/components/schemas/Stored"
         default:
           $ref: "#/components/responses/Refused"
-  /v1/online:
+  /v1/here:
     post:
       operationId: sayOnline
       summary: Say who is here now
@@ -56,7 +56,7 @@ paths:
         Send it once a minute while someone has the product in front of them.
         They count as online until two and a half minutes after the last one.
         It is kept in memory, and never becomes an event. A lost one does not
-        matter: do not send it again.
+        matter: do not send it again. Older clients may still post to `/v1/online`.
       requestBody:
         required: true
         content:
@@ -208,7 +208,7 @@ components:
         dropped:
           type: integer
           format: int64
-          description: Page views of bots, and an app's events whose clock is far off.
+          description: Events from bots or app-store reviewers, and an app's events whose clock is far off.
     Online:
       type: object
       description: >-

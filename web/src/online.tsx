@@ -8,17 +8,17 @@ const EVERY = 15_000
 const SHOWN = 8
 
 /** Who has the product in front of them right now. It asks again by itself while the page can be seen. */
-export function OnlineNow(props: { slug: string }) {
+export function OnlineNow() {
   const [report, setReport] = createSignal<Online | null>(null)
   const [failed, setFailed] = createSignal("")
   createEffect(
-    () => props.slug,
-    slug => {
+    () => undefined,
+    () => {
       let stopped = false
       async function ask() {
         if (document.hidden) return
         try {
-          const answer = await get<Online>(`/api/projects/${slug}/online`)
+          const answer = await get<Online>("/api/online")
           if (stopped) return
           setReport(answer)
           setFailed("")
@@ -96,7 +96,7 @@ export function OnlineNow(props: { slug: string }) {
                         fallback={<span class="unknown">no events yet</span>}
                       >
                         {person => (
-                          <a href={href(`/p/${props.slug}/people/${person()}`)}>
+                          <a href={href(`/people/${person()}`)}>
                             {person().slice(0, 8)}
                           </a>
                         )}

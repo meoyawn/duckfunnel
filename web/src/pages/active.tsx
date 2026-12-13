@@ -14,14 +14,14 @@ import { href } from "../router.ts"
 import { SurfaceTable } from "../surfaces.tsx"
 import { Empty, Report } from "../ui.tsx"
 
-export function ActivePage(props: { slug: string }) {
+export function ActivePage() {
   const [surface, setSurface] = createSignal("")
   const [device, setDevice] = createSignal("")
   const [split, setSplit] = createSignal<Split>("")
   const [measure, setMeasure] = createSignal<Measure>("mau")
   const data = createMemo(() =>
     get<ActiveReport>(
-      `/api/projects/${props.slug}/active?${surfaceQuery(surface())}&device=${device()}&split=${split()}&${rangeQuery()}`,
+      `/api/active?${surfaceQuery(surface())}&device=${device()}&split=${split()}&${rangeQuery()}`,
     ),
   )
   return (
@@ -147,7 +147,7 @@ export function ActivePage(props: { slug: string }) {
                 everyone={report().everyone}
               />
               <p class="hint">
-                <a href={href(`/p/${props.slug}/retention`)}>
+                <a href={href("/retention")}>
                   Who comes back, week by week
                 </a>
               </p>

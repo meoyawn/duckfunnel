@@ -66,13 +66,16 @@ func (s *Server) user(r *http.Request) (*control.User, error) {
 	return user, err
 }
 
-// member is the project of the request, when the signed-in user may do what it needs.
+// member is the signed-in user and their role, when they may do what the request needs.
 func (s *Server) member(r *http.Request, needed domain.Role) (*control.User, *control.Membership, error) {
 	user, err := s.user(r)
 	if err != nil {
 		return nil, nil, err
 	}
-	membership, err := s.membership(r.Context(), user.ID, r.PathValue("project"))
+	membership, err := s.control.Membership(r.Context(), user.ID)
+	if errors.Is(err, control.ErrNotFound) {
+		return nil, nil, refuse(http.StatusForbidden, "you are not on this team")
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -82,23 +85,8 @@ func (s *Server) member(r *http.Request, needed domain.Role) (*control.User, *co
 	return user, membership, nil
 }
 
-// membership is a user's place in a project, by its ID or slug.
-func (s *Server) membership(ctx context.Context, userID, project string) (*control.Membership, error) {
-	all, err := s.control.Memberships(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range all {
-		if all[i].Project.ID == project || all[i].Project.Slug == project {
-			return &all[i], nil
-		}
-	}
-	return nil, refuse(http.StatusNotFound, "project %q is not one of yours", cut(project, maxName))
-}
-
 type projectAnswer struct {
 	ID   string `json:"id"`
-	Slug string `json:"slug"`
 	Name string `json:"name"`
 	// Logo is where its logo is, null when it has none.
 	Logo *string `json:"logo"`
@@ -106,9 +94,9 @@ type projectAnswer struct {
 }
 
 func newProjectAnswer(project control.Project, role domain.Role) projectAnswer {
-	answer := projectAnswer{ID: project.ID, Slug: project.Slug, Name: project.Name, Role: role.String()}
+	answer := projectAnswer{ID: project.ID, Name: project.Name, Role: role.String()}
 	if project.Logo != "" {
-		answer.Logo = new("/api/projects/" + project.Slug + "/logo?v=" + project.Logo)
+		answer.Logo = new("/api/logo?v=" + project.Logo)
 	}
 	return answer
 }
@@ -119,8 +107,8 @@ type userAnswer struct {
 }
 
 type sessionAnswer struct {
-	User     *userAnswer     `json:"user"`
-	Projects []projectAnswer `json:"projects"`
+	User    *userAnswer    `json:"user"`
+	Project *projectAnswer `json:"project"`
 	// Passkeys says whether anyone here signs in with one.
 	Passkeys bool `json:"passkeys"`
 }
@@ -129,20 +117,20 @@ func (s *Server) session(_ http.ResponseWriter, r *http.Request) (any, error) {
 	user, err := s.user(r)
 	if known := (*problem)(nil); errors.As(err, &known) {
 		passkeys, err := s.control.HasPasskeys(r.Context())
-		return sessionAnswer{Projects: []projectAnswer{}, Passkeys: passkeys}, err
+		return sessionAnswer{Passkeys: passkeys}, err
 	}
 	if err != nil {
 		return nil, err
 	}
-	memberships, err := s.control.Memberships(r.Context(), user.ID)
+	membership, err := s.control.Membership(r.Context(), user.ID)
+	if errors.Is(err, control.ErrNotFound) {
+		return sessionAnswer{User: &userAnswer{user.ID, user.Name}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	answer := sessionAnswer{User: &userAnswer{user.ID, user.Name}, Projects: []projectAnswer{}}
-	for _, each := range memberships {
-		answer.Projects = append(answer.Projects, newProjectAnswer(each.Project, each.Role))
-	}
-	return answer, nil
+	project := newProjectAnswer(membership.Project, membership.Role)
+	return sessionAnswer{User: &userAnswer{user.ID, user.Name}, Project: &project}, nil
 }
 
 type ceremonyAnswer struct {

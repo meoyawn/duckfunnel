@@ -23,9 +23,8 @@ export function AuthorizePage() {
           <>
             <h1>Let {read().program} read your reports?</h1>
             <p>
-              It will see the reports and the events of{" "}
-              {read().projects.join(", ")}, as you can. It cannot change
-              anything.
+              It will see the reports and the events of {read().project}, as you
+              can. It cannot change anything.
             </p>
             <p>
               You go back to <strong>{read().host}</strong> either way. Say no if

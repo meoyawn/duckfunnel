@@ -20,15 +20,15 @@ const (
 )
 
 func (s *Server) routeReports(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/projects/{project}/overview", s.handle(s.readOverview))
-	mux.HandleFunc("GET /api/projects/{project}/online", s.handle(s.readOnline))
-	mux.HandleFunc("GET /api/projects/{project}/funnel", s.handle(s.readFunnel))
-	mux.HandleFunc("GET /api/projects/{project}/attribution", s.handle(s.readAttribution))
-	mux.HandleFunc("GET /api/projects/{project}/active", s.handle(s.readActive))
-	mux.HandleFunc("GET /api/projects/{project}/retention", s.handle(s.readRetention))
-	// Not .../events: on a host named analytics, ad blockers refuse any path with /event in it.
-	mux.HandleFunc("GET /api/projects/{project}/names", s.handle(s.readEvents))
-	mux.HandleFunc("GET /api/projects/{project}/recent", s.handle(s.readRecent))
+	mux.HandleFunc("GET /api/overview", s.handle(s.readOverview))
+	mux.HandleFunc("GET /api/online", s.handle(s.readOnline))
+	mux.HandleFunc("GET /api/funnel", s.handle(s.readFunnel))
+	mux.HandleFunc("GET /api/attribution", s.handle(s.readAttribution))
+	mux.HandleFunc("GET /api/active", s.handle(s.readActive))
+	mux.HandleFunc("GET /api/retention", s.handle(s.readRetention))
+	// Not /api/events: on a host named analytics, ad blockers refuse any path with /event in it.
+	mux.HandleFunc("GET /api/names", s.handle(s.readEvents))
+	mux.HandleFunc("GET /api/recent", s.handle(s.readRecent))
 }
 
 // requestRange is the range a request asks for; the last 30 days when it does not say.

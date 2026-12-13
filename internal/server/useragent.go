@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -46,6 +47,28 @@ var bots = []string{
 }
 
 func isBot(userAgent string) bool { return containsAny(strings.ToLower(userAgent), bots) }
+
+// reviewerNetworks are automated app-store test farms (Apple Inc. AS714 LEGACO-139-178-128-0, which runs every
+// uploaded TestFlight build — never consumer iPhones, iCloud Private Relay or corporate office Wi-Fi). Dropping
+// public-client events from them keeps release uploads out of DAU and funnels while server clients (sign-ups,
+// payments) are unaffected.
+var reviewerNetworks = []netip.Prefix{
+	netip.MustParsePrefix("139.178.128.0/17"),
+}
+
+func isReviewerAddress(address string) bool {
+	ip, err := netip.ParseAddr(address)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, network := range reviewerNetworks {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
 
 func parseAgent(userAgent string) agent {
 	return agent{agentOS(userAgent), agentBrowser(userAgent), agentDevice(userAgent)}

@@ -10,11 +10,11 @@ import (
 )
 
 func (s *Server) routeClients(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/projects/{project}/clients", s.handle(s.readClients))
-	mux.HandleFunc("POST /api/projects/{project}/clients", s.handle(s.newClient))
-	mux.HandleFunc("PUT /api/projects/{project}/clients/{client}", s.handle(s.saveClient))
-	mux.HandleFunc("POST /api/projects/{project}/clients/{client}/rotate", s.handle(s.rotateClient))
-	mux.HandleFunc("DELETE /api/projects/{project}/clients/{client}", s.handle(s.revokeClient))
+	mux.HandleFunc("GET /api/clients", s.handle(s.readClients))
+	mux.HandleFunc("POST /api/clients", s.handle(s.newClient))
+	mux.HandleFunc("PUT /api/clients/{client}", s.handle(s.saveClient))
+	mux.HandleFunc("POST /api/clients/{client}/rotate", s.handle(s.rotateClient))
+	mux.HandleFunc("DELETE /api/clients/{client}", s.handle(s.revokeClient))
 }
 
 type clientAnswer struct {
@@ -28,11 +28,10 @@ type clientAnswer struct {
 }
 
 func (s *Server) readClients(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
-	clients, err := s.control.Clients(r.Context(), membership.Project.ID)
+	clients, err := s.control.Clients(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +56,7 @@ type secretAnswer struct {
 }
 
 func (s *Server) newClient(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
 	body, err := decode[newClientRequest](r)
@@ -72,26 +70,17 @@ func (s *Server) newClient(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if body.Events == nil {
 		body.Events = []string{}
 	}
-	client, secret, err := s.control.NewClient(r.Context(), membership.Project.ID, body.Name, kind, body.Events)
+	client, secret, err := s.control.NewClient(r.Context(), body.Name, kind, body.Events)
 	if errors.Is(err, control.ErrTaken) {
 		return nil, err
 	}
 	if err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	if err := s.clientsChanged(r, membership); err != nil {
+	if err := s.loadClients(r.Context()); err != nil {
 		return nil, err
 	}
 	return secretAnswer{client.ID, secret}, nil
-}
-
-// clientsChanged makes ingest follow a change at once.
-func (s *Server) clientsChanged(r *http.Request, membership *control.Membership) error {
-	open, err := s.tenant(r.Context(), membership.Project.ID)
-	if err != nil {
-		return err
-	}
-	return s.load(r.Context(), open)
 }
 
 type saveClientRequest struct {
@@ -99,46 +88,43 @@ type saveClientRequest struct {
 }
 
 func (s *Server) saveClient(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
 	body, err := decode[saveClientRequest](r)
 	if err != nil {
 		return nil, err
 	}
-	client, err := s.control.Client(r.Context(), membership.Project.ID, r.PathValue("client"))
+	client, err := s.control.Client(r.Context(), r.PathValue("client"))
 	if err != nil {
 		return nil, err
 	}
 	if err := s.control.SetClientEvents(r.Context(), client, body.Events); err != nil {
 		return nil, refuse(http.StatusBadRequest, "%v", err)
 	}
-	return done{}, s.clientsChanged(r, membership)
+	return done{}, s.loadClients(r.Context())
 }
 
 func (s *Server) rotateClient(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
+		return nil, err
+	}
+	secret, err := s.control.RotateClient(r.Context(), r.PathValue("client"))
 	if err != nil {
 		return nil, err
 	}
-	secret, err := s.control.RotateClient(r.Context(), membership.Project.ID, r.PathValue("client"))
-	if err != nil {
-		return nil, err
-	}
-	if err := s.clientsChanged(r, membership); err != nil {
+	if err := s.loadClients(r.Context()); err != nil {
 		return nil, err
 	}
 	return secretAnswer{r.PathValue("client"), secret}, nil
 }
 
 func (s *Server) revokeClient(_ http.ResponseWriter, r *http.Request) (any, error) {
-	_, membership, err := s.member(r, domain.RoleAdmin())
-	if err != nil {
+	if _, _, err := s.member(r, domain.RoleAdmin()); err != nil {
 		return nil, err
 	}
-	if err := s.control.RevokeClient(r.Context(), membership.Project.ID, r.PathValue("client")); err != nil {
+	if err := s.control.RevokeClient(r.Context(), r.PathValue("client")); err != nil {
 		return nil, err
 	}
-	return done{}, s.clientsChanged(r, membership)
+	return done{}, s.loadClients(r.Context())
 }

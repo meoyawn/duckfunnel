@@ -3,10 +3,8 @@ import { type Cohort, get } from "../api.ts"
 import { date, exact, percent, plural } from "../format.ts"
 import { Empty, Report } from "../ui.tsx"
 
-export function RetentionPage(props: { slug: string }) {
-  const data = createMemo(() =>
-    get<Cohort[]>(`/api/projects/${props.slug}/retention?weeks=12`),
-  )
+export function RetentionPage() {
+  const data = createMemo(() => get<Cohort[]>("/api/retention?weeks=12"))
   return (
     <>
       <header class="page-head">

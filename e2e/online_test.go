@@ -25,7 +25,7 @@ type online struct {
 
 func (s *shop) here(from credentials, who object) {
 	s.t.Helper()
-	got := s.send(from, "/v1/online", who)
+	got := s.send(from, "/v1/here", who)
 	expect(s.t, "say who is here: "+string(got.body), got.status, http.StatusNoContent)
 }
 
@@ -33,7 +33,7 @@ func (s *shop) here(from credentials, who object) {
 func TestOnline(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
-	read := func() online { return read[online](s.owner, "/api/projects/shop/online") }
+	read := func() online { return read[online](s.owner, "/api/online") }
 	expectJSON(t, "nobody yet", read(), `{"People":0,"Sources":[],"Rows":[]}`)
 
 	const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) " +
@@ -58,7 +58,7 @@ func TestOnline(t *testing.T) {
 	expect(t, "the page, without its query", last.Path, "/app")
 	expect(t, "nobody's event", got.Rows[0].Person == nil, true)
 
-	hidden := s.owner.post("/api/projects/shop/people/"+person+"/hide", object{"hidden": true})
+	hidden := s.owner.post("/api/people/"+person+"/hide", object{"hidden": true})
 	expect(t, "hide", hidden.status, http.StatusOK)
 	expect(t, "without the team", read().People, 1)
 
@@ -77,9 +77,9 @@ func TestOnlineRefuses(t *testing.T) {
 		"a system":   {"install": "i1", "os": "beos"},
 		"a country":  {"install": "i1", "country": "nowhere"},
 	} {
-		got := s.send(s.phones, "/v1/online", who)
+		got := s.send(s.phones, "/v1/here", who)
 		expect(t, what, got.status, http.StatusBadRequest)
 	}
-	stranger := s.browser().get("/api/projects/shop/online")
+	stranger := s.browser().get("/api/online")
 	expect(t, "someone signed out", stranger.status, http.StatusUnauthorized)
 }

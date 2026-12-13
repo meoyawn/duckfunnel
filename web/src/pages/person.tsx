@@ -5,12 +5,8 @@ import { href } from "../router.ts"
 import { Act, Report } from "../ui.tsx"
 import { Timeline } from "./events.tsx"
 
-export function PersonPage(props: {
-  slug: string
-  id: string
-  canHide: boolean
-}) {
-  const path = () => `/api/projects/${props.slug}/people/${props.id}`
+export function PersonPage(props: { id: string; canHide: boolean }) {
+  const path = () => `/api/people/${props.id}`
   const data = createMemo(() => get<Person>(path()))
   async function hide(hidden: boolean) {
     await post(`${path()}/hide`, { hidden })
@@ -20,7 +16,7 @@ export function PersonPage(props: {
     <>
       <header class="page-head">
         <h1>Person {props.id.slice(0, 8)}</h1>
-        <a href={href(`/p/${props.slug}/events`)}>Events and people</a>
+        <a href={href("/events")}>Events and people</a>
       </header>
       <Report data={data}>
         {person => (

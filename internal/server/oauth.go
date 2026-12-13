@@ -10,6 +10,7 @@ import (
 	"net/url"
 
 	"github.com/meoyawn/duckfunnel/internal/control"
+	"github.com/meoyawn/duckfunnel/internal/domain"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
@@ -164,13 +165,13 @@ func (s *Server) authorization(r *http.Request, query url.Values) (*authorizatio
 }
 
 type authorizationAnswer struct {
-	Program  string   `json:"program"`
-	Host     string   `json:"host"`
-	Projects []string `json:"projects"`
+	Program string `json:"program"`
+	Host    string `json:"host"`
+	Project string `json:"project"`
 }
 
 func (s *Server) readAuthorization(_ http.ResponseWriter, r *http.Request) (any, error) {
-	user, err := s.user(r)
+	_, membership, err := s.member(r, domain.RoleViewer())
 	if err != nil {
 		return nil, err
 	}
@@ -178,16 +179,9 @@ func (s *Server) readAuthorization(_ http.ResponseWriter, r *http.Request) (any,
 	if err != nil {
 		return nil, err
 	}
-	memberships, err := s.control.Memberships(r.Context(), user.ID)
-	if err != nil {
-		return nil, err
-	}
-	answer := authorizationAnswer{Program: asked.client.Name, Host: asked.redirect, Projects: []string{}}
+	answer := authorizationAnswer{Program: asked.client.Name, Host: asked.redirect, Project: membership.Project.Name}
 	if parsed, err := url.Parse(asked.redirect); err == nil && parsed.Host != "" {
 		answer.Host = parsed.Host
-	}
-	for _, each := range memberships {
-		answer.Projects = append(answer.Projects, each.Project.Name)
 	}
 	return answer, nil
 }

@@ -7,13 +7,13 @@ import (
 )
 
 type session struct {
-	User     *struct{ Name string }
-	Projects []struct{ Slug, Role string }
+	User    *struct{ Name string }
+	Project *struct{ Name, Role string }
 }
 
-func (b *browser) invite(project, role string) string {
+func (b *browser) invite(role string) string {
 	b.t.Helper()
-	got := b.post("/api/projects/"+project+"/invites", object{"role": role, "label": "a friend"})
+	got := b.post("/api/invites", object{"role": role, "label": "a friend"})
 	if got.status != http.StatusOK {
 		b.t.Fatalf("invite: %d %s", got.status, got.body)
 	}
@@ -24,40 +24,38 @@ func (b *browser) invite(project, role string) string {
 func TestInviteBecomesAPasskey(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	owner := s.owner("shop")
-	link := owner.invite("shop", "viewer")
+	owner := s.owner()
+	link := owner.invite("viewer")
 
 	friend := s.browser()
 	expectJSON(t, "what the link says", read[struct{ Kind, Project, Role string }](friend, linkPath(t, link)),
 		`{"Kind":"invite","Project":"The shop","Role":"viewer"}`)
 	expect(t, "join", friend.join(link, "Fred").status, http.StatusOK)
 	expectJSON(t, "who they are", read[session](friend, "/api/session"),
-		`{"User":{"Name":"Fred"},"Projects":[{"Slug":"shop","Role":"viewer"}]}`)
+		`{"User":{"Name":"Fred"},"Project":{"Name":"The shop","Role":"viewer"}}`)
 
 	stranger := s.browser()
 	got := stranger.get(linkPath(t, link))
 	expect(t, "the same link again", got.status, http.StatusNotFound)
 
 	expect(t, "sign out", friend.post("/api/sign-out", object{}).status, http.StatusOK)
-	expect(t, "reports when signed out", friend.get("/api/projects/shop/overview").status, http.StatusUnauthorized)
+	expect(t, "reports when signed out", friend.get("/api/overview").status, http.StatusUnauthorized)
 	expect(t, "sign in", friend.signIn().status, http.StatusOK)
-	expect(t, "reports", friend.get("/api/projects/shop/overview").status, http.StatusOK)
+	expect(t, "reports", friend.get("/api/overview").status, http.StatusOK)
 
 	for _, path := range []string{"team", "clients"} {
-		expect(t, "a viewer's "+path, friend.get("/api/projects/shop/"+path).status, http.StatusForbidden)
+		expect(t, "a viewer's "+path, friend.get("/api/"+path).status, http.StatusForbidden)
 	}
-	got = friend.post("/api/projects/shop/invites", object{"role": "viewer"})
+	got = friend.post("/api/invites", object{"role": "viewer"})
 	expect(t, "a viewer's invite", got.status, http.StatusForbidden)
-	got = friend.post("/api/projects", object{"slug": "other", "name": "Other"})
-	expect(t, "a viewer's own project", got.status, http.StatusForbidden)
 }
 
 // A link opens only what it was made for.
 func TestLinksAreNotInterchangeable(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	owner := s.owner("shop")
-	mine, theirs := owner.invite("shop", "viewer"), owner.invite("shop", "admin")
+	owner := s.owner()
+	mine, theirs := owner.invite("viewer"), owner.invite("admin")
 
 	friend := s.browser()
 	started := friend.begin(mine, "Fred")
@@ -69,7 +67,7 @@ func TestLinksAreNotInterchangeable(t *testing.T) {
 
 	admin := s.browser()
 	expect(t, "join as admin", admin.join(theirs, "Ada").status, http.StatusOK)
-	got = admin.post("/api/projects/shop/invites", object{"role": "owner"})
+	got = admin.post("/api/invites", object{"role": "owner"})
 	expect(t, "an admin's invite for an owner", got.status, http.StatusForbidden)
 }
 
@@ -77,42 +75,34 @@ func TestLinksAreNotInterchangeable(t *testing.T) {
 func TestLostPasskey(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	owner := s.owner("shop")
+	owner := s.owner()
 	again := s.browser()
-	link := s.admin("sign-in", "--base", base, "--project", "shop")
+	link := s.admin("sign-in", "--base", base)
 	expect(t, "a link made on the server", again.join(link, "").status, http.StatusOK)
 	expect(t, "who they are", read[session](again, "/api/session").User.Name, "Olive")
 	expect(t, "the old passkey", owner.signIn().status, http.StatusOK)
 
 	friend := s.browser()
-	friend.join(owner.invite("shop", "admin"), "Fred")
+	friend.join(owner.invite("admin"), "Fred")
 	type member struct{ ID, Name string }
 	var fred member
-	for _, each := range read[struct{ Members []member }](owner, "/api/projects/shop/team").Members {
+	for _, each := range read[struct{ Members []member }](owner, "/api/team").Members {
 		if each.Name == "Fred" {
 			fred = each
 		}
 	}
-	path := "/api/projects/shop/members/" + fred.ID
+	path := "/api/members/" + fred.ID
 	got := owner.post(path+"/link", object{})
 	expect(t, "a link for a friend", got.status, http.StatusOK)
 
-	// Once the friend has a project of their own, an owner of this one must not be able to open it.
-	s.project("theirs")
-	got = friend.post(linkPath(t, s.admin("invite", "--base", base, "--project", "theirs"))+"/join", object{})
-	expect(t, "join another project with the same passkey", got.status, http.StatusOK)
-	got = owner.post(path+"/link", object{})
-	expect(t, "a link that would open someone else's project", got.status, http.StatusForbidden)
-
 	got = owner.do(owner.jar, http.MethodDelete, path, nil, nil)
 	expect(t, "remove a friend", got.status, http.StatusOK)
-	expect(t, "their reports", friend.get("/api/projects/shop/overview").status, http.StatusNotFound)
-	expect(t, "their own project", friend.get("/api/projects/theirs/overview").status, http.StatusOK)
+	expect(t, "their reports", friend.get("/api/overview").status, http.StatusForbidden)
 	var olive member
-	for _, each := range read[struct{ Members []member }](owner, "/api/projects/shop/team").Members {
+	for _, each := range read[struct{ Members []member }](owner, "/api/team").Members {
 		olive = each
 	}
-	got = owner.do(owner.jar, http.MethodDelete, "/api/projects/shop/members/"+olive.ID, nil, nil)
+	got = owner.do(owner.jar, http.MethodDelete, "/api/members/"+olive.ID, nil, nil)
 	expect(t, "the last owner leaving", got.status, http.StatusConflict)
 }
 
@@ -122,23 +112,23 @@ func TestProjectNameAndLogo(t *testing.T) {
 	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">` +
 		`<rect width="8" height="8"/></svg>`
 	s := newServer(t)
-	owner := s.owner("shop")
+	owner := s.owner()
 	put := func(who *browser, path string, body any) int {
-		return who.do(who.jar, http.MethodPut, "/api/projects/shop"+path, nil, body).status
+		return who.do(who.jar, http.MethodPut, path, nil, body).status
 	}
 	type project struct {
 		Name string
 		Logo *string
 	}
-	mine := func() project { return read[struct{ Projects []project }](owner, "/api/session").Projects[0] }
+	mine := func() project { return *read[struct{ Project *project }](owner, "/api/session").Project }
 
-	expect(t, "rename", put(owner, "", object{"name": " Corner shop "}), http.StatusOK)
-	expect(t, "an empty name", put(owner, "", object{"name": " "}), http.StatusBadRequest)
-	expect(t, "a name of two lines", put(owner, "", object{"name": "Corner\nshop"}), http.StatusBadRequest)
+	expect(t, "rename", put(owner, "/api/project", object{"name": " Corner shop "}), http.StatusOK)
+	expect(t, "an empty name", put(owner, "/api/project", object{"name": " "}), http.StatusBadRequest)
+	expect(t, "a name of two lines", put(owner, "/api/project", object{"name": "Corner\nshop"}), http.StatusBadRequest)
 	expectJSON(t, "before a logo", mine(), `{"Name":"Corner shop","Logo":null}`)
-	expect(t, "no logo", owner.get("/api/projects/shop/logo").status, http.StatusNotFound)
+	expect(t, "no logo", owner.get("/api/logo").status, http.StatusNotFound)
 
-	expect(t, "a logo", put(owner, "/logo", object{"svg": svg}), http.StatusOK)
+	expect(t, "a logo", put(owner, "/api/logo", object{"svg": svg}), http.StatusOK)
 	first := *mine().Logo
 	got := owner.get(first)
 	expect(t, "the logo", string(got.body), svg)
@@ -159,19 +149,19 @@ func TestProjectNameAndLogo(t *testing.T) {
 		"entities":            strings.Replace(svg, "<svg", `<!DOCTYPE svg [<!ENTITY a "b">]><svg`, 1),
 		"too much":            inSVG("<!--" + strings.Repeat("a", 50_000) + "-->"),
 	} {
-		expect(t, what, put(owner, "/logo", object{"svg": refused}), http.StatusBadRequest)
+		expect(t, what, put(owner, "/api/logo", object{"svg": refused}), http.StatusBadRequest)
 	}
 	expect(t, "the logo after them all", *mine().Logo, first)
 
 	friend := s.browser()
-	friend.join(owner.invite("shop", "viewer"), "Fred")
+	friend.join(owner.invite("viewer"), "Fred")
 	expect(t, "a viewer sees it", friend.get(first).status, http.StatusOK)
-	expect(t, "a viewer's name", put(friend, "", object{"name": "Fred's"}), http.StatusForbidden)
-	expect(t, "a viewer's logo", put(friend, "/logo", object{"svg": svg}), http.StatusForbidden)
+	expect(t, "a viewer's name", put(friend, "/api/project", object{"name": "Fred's"}), http.StatusForbidden)
+	expect(t, "a viewer's logo", put(friend, "/api/logo", object{"svg": svg}), http.StatusForbidden)
 
-	expect(t, "another", put(owner, "/logo", object{"svg": inSVG("<g/>")}), http.StatusOK)
+	expect(t, "another", put(owner, "/api/logo", object{"svg": inSVG("<g/>")}), http.StatusOK)
 	expect(t, "another's address", *mine().Logo != first, true)
-	got = owner.do(owner.jar, http.MethodDelete, "/api/projects/shop/logo", nil, nil)
+	got = owner.do(owner.jar, http.MethodDelete, "/api/logo", nil, nil)
 	expect(t, "take it away", got.status, http.StatusOK)
 	expectJSON(t, "after it", mine(), `{"Name":"Corner shop","Logo":null}`)
 }
@@ -180,18 +170,18 @@ func TestProjectNameAndLogo(t *testing.T) {
 func TestOtherSitesAreRefused(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	owner := s.owner("shop")
+	owner := s.owner()
 	for _, header := range []http.Header{
 		{"Sec-Fetch-Site": {"cross-site"}}, {"Origin": {"https://evil.test"}},
 	} {
-		got := s.do(owner.jar, http.MethodPost, "/api/projects/shop/invites", header, object{"role": "owner"})
+		got := s.do(owner.jar, http.MethodPost, "/api/invites", header, object{"role": "owner"})
 		expect(t, "a request from another site", got.status, http.StatusForbidden)
 		got = s.do(owner.jar, http.MethodPost, "/api/oauth/approve", header, object{"query": "", "allow": true})
 		expect(t, "an approval from another site", got.status, http.StatusForbidden)
 	}
 	got := owner.get("/anything/inside")
 	expect(t, "framing", got.header.Get("X-Frame-Options"), "DENY")
-	expect(t, "reading from ingest", s.do(nil, http.MethodGet, "/v1/events", nil, nil).status, http.StatusNotFound)
+	expect(t, "reading from ingest", s.do(nil, http.MethodGet, "/v1/in", nil, nil).status, http.StatusNotFound)
 	expect(t, "the dashboard answers its own routes", strings.Contains(string(got.body), "<title>"), true)
 }
 
@@ -199,45 +189,42 @@ func TestOtherSitesAreRefused(t *testing.T) {
 func TestClients(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	owner := s.owner("shop")
-	got := owner.post("/api/projects/shop/clients", object{"name": "web", "kind": "server"})
+	owner := s.owner()
+	got := owner.post("/api/clients", object{"name": "web", "kind": "server"})
 	expect(t, "make a client", got.status, http.StatusOK)
 	web := parse[credentials](t, got.body)
 	s.events(web, object{"name": "signed_up", "account": "a1"})
 
-	got = owner.post("/api/projects/shop/clients", object{"name": "web", "kind": "server"})
+	got = owner.post("/api/clients", object{"name": "web", "kind": "server"})
 	expect(t, "the same name", got.status, http.StatusConflict)
-	got = owner.post("/api/projects/shop/clients", object{"name": "app", "kind": "public"})
+	got = owner.post("/api/clients", object{"name": "app", "kind": "public"})
 	expect(t, "a public client that may send anything", got.status, http.StatusBadRequest)
 	expect(t, "the list tells no secrets",
-		strings.Contains(string(owner.get("/api/projects/shop/clients").body), web.Secret), false)
+		strings.Contains(string(owner.get("/api/clients").body), web.Secret), false)
 
-	got = owner.post("/api/projects/shop/clients/"+web.ID+"/rotate", object{})
+	got = owner.post("/api/clients/"+web.ID+"/rotate", object{})
 	replaced := parse[credentials](t, got.body)
 	one := object{"events": []object{{"id": "x", "name": "signed_up", "account": "a2"}}}
-	expect(t, "the old secret", s.send(web, "/v1/events", one).status, http.StatusUnauthorized)
-	expect(t, "the new secret", s.send(replaced, "/v1/events", one).status, http.StatusOK)
-	owner.do(owner.jar, http.MethodDelete, "/api/projects/shop/clients/"+web.ID, nil, nil)
-	expect(t, "a revoked client", s.send(replaced, "/v1/events", one).status, http.StatusUnauthorized)
+	expect(t, "the old secret", s.send(web, "/v1/in", one).status, http.StatusUnauthorized)
+	expect(t, "the new secret", s.send(replaced, "/v1/in", one).status, http.StatusOK)
+	owner.do(owner.jar, http.MethodDelete, "/api/clients/"+web.ID, nil, nil)
+	expect(t, "a revoked client", s.send(replaced, "/v1/in", one).status, http.StatusUnauthorized)
 }
 
 // Clients are kept in memory for ingest, so what a team changes about one must count from the next event on.
 func TestClientChangesCountAtOnce(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
-	s.project("other")
-	other := s.client("other", "backend", "server")
 	try := func(what string, from credentials, want int) {
 		t.Helper()
 		event := object{"id": what, "name": "played", "install": "i1"}
-		expect(t, what, s.send(from, "/v1/events", object{"events": []object{event}}).status, want)
+		expect(t, what, s.send(from, "/v1/in", object{"events": []object{event}}).status, want)
 	}
 	try("a client", s.backend, http.StatusOK)
-	try("a project that was just made", other, http.StatusOK)
-	try("another project's client of the same name", credentials{other.ID, s.backend.Secret}, http.StatusUnauthorized)
-	try("an ID without a project", credentials{"backend", s.backend.Secret}, http.StatusUnauthorized)
+	try("another client's secret", credentials{s.web.ID, s.backend.Secret}, http.StatusUnauthorized)
+	try("an unknown client", credentials{"unknown", s.backend.Secret}, http.StatusUnauthorized)
 
-	path := "/api/projects/shop/clients/" + s.backend.ID
+	path := "/api/clients/" + s.backend.ID
 	rotated := parse[credentials](t, s.owner.post(path+"/rotate", object{}).body)
 	try("the secret from before", s.backend, http.StatusUnauthorized)
 	try("the new secret", rotated, http.StatusOK)
@@ -245,7 +232,7 @@ func TestClientChangesCountAtOnce(t *testing.T) {
 	try("a revoked client", rotated, http.StatusUnauthorized)
 
 	try("an app's event", s.phones, http.StatusOK)
-	allowed := s.owner.do(s.owner.jar, http.MethodPut, "/api/projects/shop/clients/"+s.phones.ID, nil, object{
+	allowed := s.owner.do(s.owner.jar, http.MethodPut, "/api/clients/"+s.phones.ID, nil, object{
 		"events": []string{"app_opened"},
 	})
 	expect(t, "a shorter list", allowed.status, http.StatusOK)
@@ -256,9 +243,9 @@ func TestClientChangesCountAtOnce(t *testing.T) {
 func TestOwnerKey(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.project("shop")
-	invite := s.admin("invite", "--base", base, "--project", "shop")
-	key := s.admin("owner", "--project", "shop")
+	s.name("The shop")
+	invite := s.admin("invite", "--base", base)
+	key := s.admin("owner")
 
 	stranger := s.browser()
 	type door struct{ Passkeys bool }
@@ -271,14 +258,14 @@ func TestOwnerKey(t *testing.T) {
 		got = stranger.post("/api/sign-in/key", object{"key": wrong})
 		expect(t, "a wrong key", got.status, http.StatusUnauthorized)
 	}
-	expect(t, "reports for a stranger", stranger.get("/api/projects/shop/overview").status, http.StatusUnauthorized)
+	expect(t, "reports for a stranger", stranger.get("/api/overview").status, http.StatusUnauthorized)
 	expect(t, "being in a search engine", stranger.get("/").header.Get("X-Robots-Tag"), "noindex, nofollow")
 
 	owner := s.browser()
 	got = owner.post("/api/sign-in/key", object{"key": key + "\n"})
 	expect(t, "sign in", got.status, http.StatusOK)
 	expectJSON(t, "who they are", read[session](owner, "/api/session"),
-		`{"User":{"Name":"owner"},"Projects":[{"Slug":"shop","Role":"owner"}]}`)
+		`{"User":{"Name":"owner"},"Project":{"Name":"The shop","Role":"owner"}}`)
 	got = owner.post("/api/tokens", object{"name": "agent"})
 	expect(t, "make a token", got.status, http.StatusOK)
 	token := http.Header{"Authorization": {"Bearer " + parse[struct{ Token string }](t, got.body).Token}}
@@ -286,7 +273,7 @@ func TestOwnerKey(t *testing.T) {
 	token.Set("Accept", "application/json, text/event-stream")
 	token.Set("Content-Type", "application/json")
 	expect(t, "an agent", s.do(nil, http.MethodPost, "/mcp", token, ping).status, http.StatusOK)
-	left := owner.invite("shop", "owner")
+	left := owner.invite("owner")
 	got = stranger.post("/api/passkeys", object{})
 	expect(t, "a passkey for a stranger", got.status, http.StatusUnauthorized)
 	phone := s.browser()
@@ -296,23 +283,23 @@ func TestOwnerKey(t *testing.T) {
 	expect(t, "who the phone is", read[session](phone, "/api/session").User.Name, "owner")
 	expect(t, "the phone's passkey", phone.signIn().status, http.StatusOK)
 
-	again := s.admin("owner", "--project", "shop")
-	expect(t, "reports with the old key's session", owner.get("/api/projects/shop/overview").status,
+	again := s.admin("owner")
+	expect(t, "reports with the old key's session", owner.get("/api/overview").status,
 		http.StatusUnauthorized)
 	expect(t, "the old key's agent", s.do(nil, http.MethodPost, "/mcp", token, ping).status, http.StatusUnauthorized)
 	expect(t, "the old key's invite", stranger.get(linkPath(t, left)).status, http.StatusNotFound)
-	expect(t, "the old key's phone", phone.get("/api/projects/shop/overview").status, http.StatusUnauthorized)
+	expect(t, "the old key's phone", phone.get("/api/overview").status, http.StatusUnauthorized)
 	expect(t, "the old key's passkey", read[door](stranger, "/api/session").Passkeys, false)
 	got = owner.post("/api/sign-in/key", object{"key": key})
 	expect(t, "the old key", got.status, http.StatusUnauthorized)
 	got = owner.post("/api/sign-in/key", object{"key": again})
 	expect(t, "the new key", got.status, http.StatusOK)
 	type member struct{ Name, Role string }
-	expectJSON(t, "the team", read[struct{ Members []member }](owner, "/api/projects/shop/team").Members,
+	expectJSON(t, "the team", read[struct{ Members []member }](owner, "/api/team").Members,
 		`[{"Name":"owner","Role":"owner"}]`)
 
 	friend := s.browser()
-	expect(t, "a friend joins", friend.join(owner.invite("shop", "viewer"), "Fred").status, http.StatusOK)
+	expect(t, "a friend joins", friend.join(owner.invite("viewer"), "Fred").status, http.StatusOK)
 	expect(t, "a passkey prompt once someone has one", read[door](stranger, "/api/session").Passkeys, true)
 	expect(t, "a friend signs in", friend.signIn().status, http.StatusOK)
 }

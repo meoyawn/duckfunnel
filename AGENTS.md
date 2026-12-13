@@ -2,8 +2,8 @@
 
 - Change the ingest contract in `api/openapi.yaml`, then `moon run :codegen`. Never edit or commit
   `internal/openapi`, and never write an SDK: consumers generate their own from the same file.
-- A client's ID is `<project id>.<name>`. Ingest must find everything it needs for a known client in
-  memory (`internal/server/tenants.go`); whatever changes a client reloads its tenant.
+- One installation is one project. Ingest must find every known client in memory
+  (`internal/server/tenants.go`); whatever changes a client reloads them.
 - Every claim about a person comes from a server client. Treat a public client's secret as published.
 - Two accounts never become one person (`internal/warehouse/identity.go`).
 - Agents' SQL runs in a process of its own on a snapshot (`duckfunnel query`), never on the live file.

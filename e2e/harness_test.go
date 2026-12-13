@@ -129,9 +129,9 @@ func (s *server) adminWith(input string, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
-func (s *server) project(slug string) {
+func (s *server) name(title string) {
 	s.t.Helper()
-	s.admin("project", "--slug", slug, "--name", "The "+slug)
+	s.admin("name", "--name", title)
 }
 
 type credentials struct {
@@ -139,9 +139,9 @@ type credentials struct {
 	Secret string `json:"secret"`
 }
 
-func (s *server) client(project, name, kind string, events ...string) credentials {
+func (s *server) client(name, kind string, events ...string) credentials {
 	s.t.Helper()
-	made := s.admin("client", "--project", project, "--name", name, "--kind", kind, "--events", strings.Join(events, ","))
+	made := s.admin("client", "--name", name, "--kind", kind, "--events", strings.Join(events, ","))
 	return parse[credentials](s.t, []byte(made))
 }
 
@@ -215,7 +215,7 @@ func (s *server) events(from credentials, events ...object) {
 			each["id"] = fmt.Sprintf("event-%d", sent)
 		}
 	}
-	got := s.send(from, "/v1/events", object{"events": events})
+	got := s.send(from, "/v1/in", object{"events": events})
 	if got.status != http.StatusOK {
 		s.t.Fatalf("events: %d %s", got.status, got.body)
 	}
@@ -331,12 +331,12 @@ func (b *browser) signIn() answer {
 	return b.post("/api/sign-in/finish", object{"ceremony": started.Ceremony, "credential": json.RawMessage(response)})
 }
 
-// owner is a signed-in owner of a new project.
-func (s *server) owner(slug string) *browser {
+// owner is a signed-in owner of the project.
+func (s *server) owner() *browser {
 	s.t.Helper()
-	s.project(slug)
+	s.name("The shop")
 	someone := s.browser()
-	if got := someone.join(s.admin("invite", "--base", base, "--project", slug), "Olive"); got.status != http.StatusOK {
+	if got := someone.join(s.admin("invite", "--base", base), "Olive"); got.status != http.StatusOK {
 		s.t.Fatalf("join: %d %s", got.status, got.body)
 	}
 	return someone

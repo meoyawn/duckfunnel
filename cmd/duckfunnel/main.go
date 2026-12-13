@@ -29,17 +29,17 @@ import (
 const usage = `duckfunnel is product analytics in one binary.
 
   duckfunnel serve    --data DIR --base URL [--listen ADDR] [--trust-proxy]
-  duckfunnel project  --data DIR --slug SLUG --name NAME
-  duckfunnel owner    --data DIR --project SLUG
-  duckfunnel invite   --data DIR --base URL --project SLUG [--role owner] [--label TEXT]
-  duckfunnel sign-in  --data DIR --base URL --project SLUG
-  duckfunnel client   --data DIR --project SLUG --name NAME --kind server|public [--events a,b]
-  duckfunnel token    --data DIR --project SLUG --name NAME
-  duckfunnel config   --data DIR --project SLUG < config.json
+  duckfunnel name     --data DIR --name NAME
+  duckfunnel owner    --data DIR
+  duckfunnel invite   --data DIR --base URL [--role owner] [--label TEXT]
+  duckfunnel sign-in  --data DIR --base URL
+  duckfunnel client   --data DIR --name NAME --kind server|public [--events a,b]
+  duckfunnel token    --data DIR --name NAME
+  duckfunnel config   --data DIR < config.json
   duckfunnel version
 
 "owner" makes the owner key that signs in to the dashboard; run again, it replaces the key.
-"project", "owner", "invite", "sign-in", "client", "token" and "config" work while the server runs.
+"name", "owner", "invite", "sign-in", "client", "token" and "config" work while the server runs.
 SIGUSR1 makes the running server write backups.
 `
 
@@ -69,8 +69,8 @@ var errUsage = errors.New("usage")
 
 // flags are every command's, each of which reads its own few.
 type flags struct {
-	data, base, listen, project, slug, name, role, label, kind, events string
-	trustProxy                                                         bool
+	data, base, listen, name, role, label, kind, events string
+	trustProxy                                          bool
 }
 
 func run(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
@@ -91,8 +91,6 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	set.StringVar(&given.base, "base", "", "public origin, such as https://analytics.example.com")
 	set.StringVar(&given.listen, "listen", "127.0.0.1:8790", "address to listen on")
 	set.BoolVar(&given.trustProxy, "trust-proxy", false, "take callers' addresses from X-Forwarded-For")
-	set.StringVar(&given.project, "project", "", "project slug")
-	set.StringVar(&given.slug, "slug", "", "new project's slug")
 	set.StringVar(&given.name, "name", "", "name")
 	set.StringVar(&given.role, "role", domain.RoleOwner().String(), "owner, admin or viewer")
 	set.StringVar(&given.label, "label", "", "whom the link is for")
@@ -208,21 +206,12 @@ func administer(ctx context.Context, command string, given flags, input io.Reade
 		return err
 	}
 	defer store.Close()
-	if command == "project" {
-		project, err := store.NewProject(ctx, given.slug, given.name, "")
-		if err != nil {
-			return err
-		}
-		return show(output, map[string]string{"id": project.ID, "slug": project.Slug})
-	}
-	project, err := store.Project(ctx, given.project)
-	if err != nil {
-		return fmt.Errorf("project %q: %w", given.project, err)
-	}
 	if known, ok := map[string]func(
-		context.Context, *control.Store, *control.Project, flags, io.Writer,
-	) error{"owner": owner, "invite": invite, "sign-in": signIn, "client": client, "token": token}[command]; ok {
-		return known(ctx, store, project, given, output)
+		context.Context, *control.Store, flags, io.Writer,
+	) error{
+		"name": rename, "owner": owner, "invite": invite, "sign-in": signIn, "client": client, "token": token,
+	}[command]; ok {
+		return known(ctx, store, given, output)
 	}
 	if command != "config" {
 		return errUsage
@@ -231,11 +220,15 @@ func administer(ctx context.Context, command string, given flags, input io.Reade
 	if err := json.NewDecoder(io.LimitReader(input, stdinLimit)).Decode(&config); err != nil {
 		return fmt.Errorf("read config: %w", err)
 	}
-	return store.SaveConfig(ctx, project.ID, config)
+	return store.SaveConfig(ctx, config)
 }
 
-func owner(ctx context.Context, store *control.Store, project *control.Project, _ flags, output io.Writer) error {
-	key, err := store.NewOwnerKey(ctx, project.ID)
+func rename(ctx context.Context, store *control.Store, given flags, _ io.Writer) error {
+	return store.Rename(ctx, given.name)
+}
+
+func owner(ctx context.Context, store *control.Store, _ flags, output io.Writer) error {
+	key, err := store.NewOwnerKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -243,7 +236,7 @@ func owner(ctx context.Context, store *control.Store, project *control.Project, 
 	return err
 }
 
-func invite(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {
+func invite(ctx context.Context, store *control.Store, given flags, output io.Writer) error {
 	base, err := parseBase(given.base)
 	if err != nil {
 		return err
@@ -252,7 +245,7 @@ func invite(ctx context.Context, store *control.Store, project *control.Project,
 	if err != nil {
 		return err
 	}
-	link, err := store.NewInvite(ctx, project.ID, role, given.label)
+	link, err := store.NewInvite(ctx, role, given.label)
 	if err != nil {
 		return err
 	}
@@ -260,14 +253,14 @@ func invite(ctx context.Context, store *control.Store, project *control.Project,
 	return err
 }
 
-func signIn(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {
+func signIn(ctx context.Context, store *control.Store, given flags, output io.Writer) error {
 	base, err := parseBase(given.base)
 	if err != nil {
 		return err
 	}
-	owner, err := store.AnyOwner(ctx, project.ID)
+	owner, err := store.AnyOwner(ctx)
 	if err != nil {
-		return fmt.Errorf("owner of project %q: %w", project.Slug, err)
+		return fmt.Errorf("owner: %w", err)
 	}
 	link, err := store.NewSignInLink(ctx, owner.ID, "made on the server")
 	if err != nil {
@@ -277,7 +270,7 @@ func signIn(ctx context.Context, store *control.Store, project *control.Project,
 	return err
 }
 
-func client(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {
+func client(ctx context.Context, store *control.Store, given flags, output io.Writer) error {
 	kind, err := domain.NewClientKindFromValue(given.kind)
 	if err != nil {
 		return err
@@ -286,18 +279,18 @@ func client(ctx context.Context, store *control.Store, project *control.Project,
 	if given.events != "" {
 		events = strings.Split(given.events, ",")
 	}
-	made, secret, err := store.NewClient(ctx, project.ID, given.name, kind, events)
+	made, secret, err := store.NewClient(ctx, given.name, kind, events)
 	if err != nil {
 		return err
 	}
 	return show(output, map[string]string{"id": made.ID, "secret": secret})
 }
 
-// token makes a token of the project's first owner, for an agent on the operator's own machine.
-func token(ctx context.Context, store *control.Store, project *control.Project, given flags, output io.Writer) error {
-	owner, err := store.AnyOwner(ctx, project.ID)
+// token makes a token of the first owner, for an agent on the operator's own machine.
+func token(ctx context.Context, store *control.Store, given flags, output io.Writer) error {
+	owner, err := store.AnyOwner(ctx)
 	if err != nil {
-		return fmt.Errorf("owner of project %q: %w", project.Slug, err)
+		return fmt.Errorf("owner: %w", err)
 	}
 	made, err := store.NewAPIToken(ctx, owner.ID, given.name)
 	if err != nil {

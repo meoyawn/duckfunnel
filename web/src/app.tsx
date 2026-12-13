@@ -35,7 +35,7 @@ const PAGES = [
   ["settings", "Settings"],
 ] as const
 
-/** Roles that may change a project. */
+/** Roles that may change the project. */
 const CHANGES = ["owner", "admin"]
 
 export function App() {
@@ -62,7 +62,7 @@ export function App() {
                   <Shell
                     state={state}
                     user={user().name}
-                    projects={session().projects}
+                    project={session().project}
                     segments={segments()}
                   />
                 )}
@@ -95,19 +95,19 @@ export function App() {
 function Shell(props: {
   state: SessionState
   user: string
-  projects: Project[]
+  project: Project | null
   segments: string[]
 }) {
   const [open, setOpen] = createSignal(false)
-  const project = createMemo(() =>
-    props.segments[0] === "p"
-      ? props.projects.find(each => each.slug === props.segments[1])
-      : props.projects[0],
+  const route = createMemo(() =>
+    props.segments[0] === "p" && props.segments.length >= 2
+      ? props.segments.slice(2)
+      : props.segments,
   )
-  const page = () => (props.segments[0] === "p" ? (props.segments[2] ?? "") : "")
-  const inAccount = () => props.segments[0] === "account"
+  const page = () => route()[0] ?? ""
+  const inAccount = () => page() === "account"
   createEffect(
-    () => [project()?.name, project()?.logo] as const,
+    () => [props.project?.name, props.project?.logo] as const,
     ([name, logo]) => {
       document.title = name ? `${name} · duckfunnel` : "duckfunnel"
       document
@@ -127,8 +127,8 @@ function Shell(props: {
       </a>
       <aside class={["side", { open: open() }]}>
         <div class="side-head">
-          <a class="brand" href={project() ? `/p/${project()?.slug}` : "/"}>
-            <Show when={project()} fallback={<><Mark />duckfunnel</>}>
+          <a class="brand" href="/">
+            <Show when={props.project} fallback={<><Mark />duckfunnel</>}>
               {current => (
                 <>
                   <ProjectMark logo={current().logo} />
@@ -147,47 +147,27 @@ function Shell(props: {
           </button>
         </div>
         <nav aria-label="Pages" onClick={() => setOpen(false)}>
-          <Show when={props.projects.length > 1}>
-            <label class="filter">
-              Project
-              <select
-                value={project()?.slug ?? ""}
-                onClick={event => event.stopPropagation()}
-                onChange={event => go(href(`/p/${event.currentTarget.value}`))}
-              >
-                <For each={props.projects}>
-                  {each => <option value={each.slug}>{each.name}</option>}
-                </For>
-              </select>
-            </label>
-          </Show>
-          <Show when={project()}>
-            {current => (
-              <ul>
-                <For each={PAGES}>
-                  {([path, name]) => (
-                    <li>
-                      <a
-                        href={href(
-                          path
-                            ? `/p/${current().slug}/${path}`
-                            : `/p/${current().slug}`,
-                        )}
-                        aria-current={
-                          !inAccount() &&
-                          (page() === path ||
-                            (page() === "people" && path === "events"))
-                            ? "page"
-                            : undefined
-                        }
-                      >
-                        {name}
-                      </a>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            )}
+          <Show when={props.project}>
+            <ul>
+              <For each={PAGES}>
+                {([path, name]) => (
+                  <li>
+                    <a
+                      href={href(path ? `/${path}` : "/")}
+                      aria-current={
+                        !inAccount() &&
+                        (page() === path ||
+                          (page() === "people" && path === "events"))
+                          ? "page"
+                          : undefined
+                      }
+                    >
+                      {name}
+                    </a>
+                  </li>
+                )}
+              </For>
+            </ul>
           </Show>
           <ul class="side-foot">
             <li>
@@ -213,10 +193,10 @@ function Shell(props: {
           fallback={<AccountPage user={props.user} />}
         >
           <Show
-            when={project()}
+            when={props.project}
             fallback={
-              <Empty title="There is no such project here">
-                Ask its owner for an invite.
+              <Empty title="You are not on this team">
+                Ask an owner for an invite.
               </Empty>
             }
           >
@@ -224,7 +204,7 @@ function Shell(props: {
               <ProjectPage
                 project={current()}
                 page={page()}
-                rest={props.segments.slice(3)}
+                rest={route().slice(1)}
                 onChanged={props.state.reload}
               />
             )}
@@ -235,16 +215,15 @@ function Shell(props: {
   )
 }
 
-/** A page of a project, with what its funnels are. */
+/** A page of the dashboard, with what its funnels are. */
 function ProjectPage(props: {
   project: Project
   page: string
   rest: string[]
   onChanged: () => void
 }): JSX.Element {
-  const slug = () => props.project.slug
   const changes = () => CHANGES.includes(props.project.role)
-  const config = createMemo(() => get<Config>(`/api/projects/${slug()}/config`))
+  const config = createMemo(() => get<Config>("/api/config"))
   return (
     <Switch
       fallback={
@@ -254,29 +233,29 @@ function ProjectPage(props: {
       }
     >
       <Match when={props.page === ""}>
-        <OverviewPage slug={slug()} />
+        <OverviewPage />
       </Match>
       <Match when={props.page === "funnel"}>
         <Report data={config}>
-          {read => <FunnelPage slug={slug()} config={read()} />}
+          {read => <FunnelPage config={read()} />}
         </Report>
       </Match>
       <Match when={props.page === "attribution"}>
         <Report data={config}>
-          {read => <AttributionPage slug={slug()} config={read()} />}
+          {read => <AttributionPage config={read()} />}
         </Report>
       </Match>
       <Match when={props.page === "active"}>
-        <ActivePage slug={slug()} />
+        <ActivePage />
       </Match>
       <Match when={props.page === "retention"}>
-        <RetentionPage slug={slug()} />
+        <RetentionPage />
       </Match>
       <Match when={props.page === "events"}>
-        <EventsPage slug={slug()} />
+        <EventsPage />
       </Match>
       <Match when={props.page === "people" && props.rest[0]}>
-        {id => <PersonPage slug={slug()} id={id()} canHide={changes()} />}
+        {id => <PersonPage id={id()} canHide={changes()} />}
       </Match>
       <Match when={props.page === "settings"}>
         <SettingsPage

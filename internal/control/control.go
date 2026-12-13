@@ -1,4 +1,4 @@
-// Package control keeps users, projects, clients and tokens in one SQLite file.
+// Package control keeps users, the project, clients and tokens in one SQLite file.
 package control
 
 import (
@@ -53,7 +53,12 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create control schema: %w", err)
 	}
-	return &Store{db: db, now: time.Now}, nil
+	store := &Store{db: db, now: time.Now}
+	if err := store.ensureProject(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
 }
 
 // Close closes the database.
