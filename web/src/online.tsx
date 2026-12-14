@@ -1,7 +1,15 @@
 import { createEffect, createSignal, For, Show } from "solid-js"
 import { get, type Online, sentence } from "./api.ts"
 import { DeviceCounts } from "./devices.tsx"
-import { ago, deviceName, exact, plural, systemName } from "./format.ts"
+import {
+  ago,
+  browserName,
+  deviceName,
+  exact,
+  plural,
+  systemName,
+  systemVersionName,
+} from "./format.ts"
 import { href } from "./router.ts"
 
 const EVERY = 15_000
@@ -41,6 +49,7 @@ export function OnlineNow() {
   const rows = () => report()?.rows ?? []
   const sources = () => report()?.sources ?? []
   const hasDetails = () => rows().length > 0 || sources().length > 0
+  const hasBrowsers = () => rows().some(each => each.browser)
   return (
     <section class="panel live-bar" aria-label="Online now">
       <div class="live-head">
@@ -116,6 +125,18 @@ export function OnlineNow() {
                         </For>
                       </dd>
                     </Show>
+                    <Show when={(each.browsers?.length ?? 0) > 0}>
+                      <dd>
+                        <For each={each.browsers ?? []}>
+                          {browser => (
+                            <span>
+                              {browserName(browser.browser)}{" "}
+                              {exact(browser.people)}
+                            </span>
+                          )}
+                        </For>
+                      </dd>
+                    </Show>
                   </div>
                 )}
               </For>
@@ -130,6 +151,9 @@ export function OnlineNow() {
                     <th>On</th>
                     <th>Device</th>
                     <th>System</th>
+                    <Show when={hasBrowsers()}>
+                      <th>Browser</th>
+                    </Show>
                     <th>Page</th>
                     <th>Country</th>
                     <th class="n">Here for</th>
@@ -155,7 +179,16 @@ export function OnlineNow() {
                         </th>
                         <td>{each.source}</td>
                         <td>{each.device ? deviceName(each.device) : ""}</td>
-                        <td>{each.os ? systemName(each.os) : ""}</td>
+                        <td>
+                          {each.os
+                            ? systemVersionName(each.os, each.osVersion)
+                            : ""}
+                        </td>
+                        <Show when={hasBrowsers()}>
+                          <td>
+                            {each.browser ? browserName(each.browser) : ""}
+                          </td>
+                        </Show>
                         <td>{each.path}</td>
                         <td>{each.country}</td>
                         <td class="n">{ago(each.since)}</td>

@@ -877,9 +877,36 @@ tfoot th {
   font-size: 14px;
 }
 
-.system + tr:not(.system) th,
-.system + tr:not(.system) td {
+.system .opener {
+  padding-left: 18px;
+}
+
+.version th {
+  padding-left: 38px;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.version td {
+  color: var(--secondary);
+  font-size: 13px;
+}
+
+.system + tr:not(.system, .version) th,
+.system + tr:not(.system, .version) td,
+.version + tr:not(.system, .version) th,
+.version + tr:not(.system, .version) td {
   padding-top: 12px;
+}
+
+.cohorts-matrix thead th:first-child,
+.cohorts-matrix tbody th {
+  padding-left: 18px;
+}
+
+.cohorts-matrix .version th {
+  padding-left: 36px;
 }
 
 /* An origin that opens, and the links people came by under it. Names line up whether or not their row opens. */

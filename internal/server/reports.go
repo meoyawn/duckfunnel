@@ -72,6 +72,7 @@ type overview struct {
 	Before   *warehouse.ActiveDay     `json:"activeBefore"`
 	Surfaces []warehouse.SourceActive `json:"surfaces"`
 	Devices  []warehouse.DeviceShare  `json:"devices"`
+	Browsers []warehouse.BrowserShare `json:"browsers"`
 	Revenue  []warehouse.Money        `json:"revenue"`
 	Earlier  []warehouse.Money        `json:"revenueBefore"`
 	Funnel   *funnelReport            `json:"funnel"`
@@ -116,6 +117,10 @@ func makeOverview(
 	})
 	group.Go(func() (err error) {
 		answer.Devices, err = open.Devices(ctx, config.VisitEvents, config.ActiveEvents, r)
+		return err
+	})
+	group.Go(func() (err error) {
+		answer.Browsers, err = open.Browsers(ctx, config.VisitEvents, config.ActiveEvents, r)
 		return err
 	})
 	group.Go(func() (err error) {
@@ -236,6 +241,7 @@ type activeReport struct {
 	// Everyone is the last day of the range, whatever the report is narrowed to.
 	Everyone *warehouse.ActiveDay     `json:"everyone"`
 	Surfaces []warehouse.SourceActive `json:"surfaces"`
+	Cohorts  warehouse.InstallCohorts `json:"cohorts"`
 }
 
 func makeActive(
@@ -260,6 +266,10 @@ func makeActive(
 		answer.Surfaces, err = open.ActiveBySource(ctx, answer.Events, r.To)
 		return err
 	})
+	group.Go(func() (err error) {
+		answer.Cohorts, err = open.InstallCohorts(ctx, on, r)
+		return err
+	})
 	return answer, group.Wait()
 }
 
@@ -273,7 +283,10 @@ func (s *Server) readActive(_ http.ResponseWriter, r *http.Request) (any, error)
 		return nil, err
 	}
 	query := r.URL.Query()
-	on := warehouse.Surface{Source: query.Get("source"), OS: query.Get("os"), Device: query.Get("device")}
+	on := warehouse.Surface{
+		Source: query.Get("source"), OS: query.Get("os"), OSVersion: query.Get("os_version"),
+		Browser: query.Get("browser"), Device: query.Get("device"),
+	}
 	return makeActive(r.Context(), &membership.Project, open, on, query.Get("split"), asked)
 }
 

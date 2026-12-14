@@ -23,8 +23,12 @@ CREATE TABLE IF NOT EXISTS events (
   app_version VARCHAR,
   amount BIGINT,
   currency VARCHAR,
-  properties VARCHAR
+  properties VARCHAR,
+  os_version VARCHAR
 );
+
+DROP VIEW IF EXISTS activity;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS os_version VARCHAR;
 
 CREATE TABLE IF NOT EXISTS people (
   id UUID PRIMARY KEY,

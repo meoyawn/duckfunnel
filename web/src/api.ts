@@ -20,13 +20,35 @@ export type Money = { currency: string; amount: number }
 
 export type ActiveDay = { day: string; dau: number; wau: number; mau: number }
 
+export type VersionActive = {
+  osVersion: string
+  dau: number
+  wau: number
+  mau: number
+}
+
 export type Surface = {
   source: string
   dau: number
   wau: number
   mau: number
-  systems: { os: string; dau: number; wau: number; mau: number }[]
+  systems: {
+    os: string
+    dau: number
+    wau: number
+    mau: number
+    versions?: VersionActive[]
+  }[]
   several: { dau: number; wau: number; mau: number }
+}
+
+/** A browser's visitors in a range, and its active people at its end. */
+export type BrowserShare = {
+  browser: string
+  visitors: number
+  dau: number
+  wau: number
+  mau: number
 }
 
 /** A device's visitors in a range, and its active people at its end. */
@@ -39,15 +61,18 @@ export type DeviceShare = {
 }
 
 export type OnlineDevice = { device: string; people: number }
+export type OnlineBrowser = { browser: string; people: number }
 
 export type Online = {
   people: number
   devices: OnlineDevice[]
+  browsers?: OnlineBrowser[]
   sources: {
     source: string
     people: number
     systems: { os: string; people: number }[]
     devices: OnlineDevice[]
+    browsers?: OnlineBrowser[]
   }[]
   rows: {
     person: string | null
@@ -55,6 +80,8 @@ export type Online = {
     path: string
     country: string
     os: string
+    osVersion: string
+    browser: string
     device: string
     since: string
   }[]
@@ -87,6 +114,7 @@ export type Overview = {
   activeBefore: ActiveDay | null
   surfaces: Surface[]
   devices: DeviceShare[]
+  browsers: BrowserShare[]
   revenue: Money[]
   revenueBefore: Money[]
   funnel: FunnelReport | null
@@ -117,11 +145,30 @@ export type AttributionLink = {
   revenue: Money[]
 }
 
+export type ReleaseCohort = {
+  osVersion: string
+  installs: number
+  versions: Record<string, number>
+}
+
+export type OSCohort = {
+  os: string
+  installs: number
+  versions: Record<string, number>
+  releases?: ReleaseCohort[]
+}
+
+export type InstallCohorts = {
+  appVersions: string[]
+  systems: OSCohort[]
+}
+
 export type ActiveReport = {
   events: string[]
   parts: { part: string; days: ActiveDay[] }[]
   everyone: ActiveDay | null
   surfaces: Surface[]
+  cohorts: InstallCohorts
 }
 
 export type Cohort = { week: string; people: number; weeks: number[] }
@@ -143,7 +190,10 @@ export type PersonEvent = {
   channel: string | null
   country: string | null
   os: string | null
+  osVersion: string | null
+  browser: string | null
   device: string | null
+  appVersion: string | null
   amount: number | null
   currency: string | null
 }

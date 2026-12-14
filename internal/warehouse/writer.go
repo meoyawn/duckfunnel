@@ -159,7 +159,11 @@ func storeEvents(ctx context.Context, tx *sql.Tx, events []Event) (Stored, error
 		return Stored{}, err
 	}
 	//nolint:gosec // Only placeholders are joined in.
-	insert, err := tx.PrepareContext(ctx, "INSERT INTO events VALUES "+marks(1, eventColumns))
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO events (
+		id, "time", received, source, "name", person, install, visitor, path, channel, referrer,
+		utm_source, utm_medium, utm_campaign, utm_term, utm_content, country, os, os_version, browser,
+		device, app_version, amount, currency, properties
+	) VALUES `+marks(1, eventColumns))
 	if err != nil {
 		return Stored{}, fmt.Errorf("prepare insert: %w", err)
 	}
@@ -211,7 +215,7 @@ func unknown(ctx context.Context, tx *sql.Tx, events []Event) ([]Event, error) {
 	return fresh, nil
 }
 
-const eventColumns = 24
+const eventColumns = 25
 
 func eventRow(event Event, person uuid.UUID) []any {
 	var touch Touch
@@ -227,8 +231,8 @@ func eventRow(event Event, person uuid.UUID) []any {
 		null(event.Install), null(event.Visitor), null(event.Path),
 		null(touch.Channel), null(touch.Referrer), null(touch.Source), null(touch.Medium),
 		null(touch.Campaign), null(touch.Term), null(touch.Content),
-		null(event.Country), null(event.OS), null(event.Browser), null(event.Device), null(event.AppVersion),
-		amount, null(event.Currency), null(event.Properties),
+		null(event.Country), null(event.OS), null(event.OSVersion), null(event.Browser), null(event.Device),
+		null(event.AppVersion), amount, null(event.Currency), null(event.Properties),
 	}
 }
 

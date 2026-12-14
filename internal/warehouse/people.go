@@ -12,17 +12,20 @@ const maxTimeline = 200
 
 // PersonEvent is one line of a person's timeline.
 type PersonEvent struct {
-	Time     string  `json:"time"`
-	Person   string  `json:"person"`
-	Source   string  `json:"source"`
-	Name     string  `json:"name"`
-	Path     *string `json:"path"`
-	Channel  *string `json:"channel"`
-	Country  *string `json:"country"`
-	OS       *string `json:"os"`
-	Device   *string `json:"device"`
-	Amount   *int64  `json:"amount"`
-	Currency *string `json:"currency"`
+	Time       string  `json:"time"`
+	Person     string  `json:"person"`
+	Source     string  `json:"source"`
+	Name       string  `json:"name"`
+	Path       *string `json:"path"`
+	Channel    *string `json:"channel"`
+	Country    *string `json:"country"`
+	OS         *string `json:"os"`
+	OSVersion  *string `json:"osVersion"`
+	Browser    *string `json:"browser"`
+	Device     *string `json:"device"`
+	AppVersion *string `json:"appVersion"`
+	Amount     *int64  `json:"amount"`
+	Currency   *string `json:"currency"`
 }
 
 // Person is one person and what they did.
@@ -43,12 +46,13 @@ type Person struct {
 }
 
 const timelineColumns = `
-	strftime("time", '%Y-%m-%dT%H:%M:%SZ'), person::VARCHAR, source, "name", path, channel, country, os, device, amount,
-	currency`
+	strftime("time", '%Y-%m-%dT%H:%M:%SZ'), person::VARCHAR, source, "name", path, channel, country, os, os_version,
+	browser, device, app_version, amount, currency`
 
 func scanTimeline(rows *sql.Rows, each *PersonEvent) error {
 	return rows.Scan(&each.Time, &each.Person, &each.Source, &each.Name, &each.Path, &each.Channel,
-		&each.Country, &each.OS, &each.Device, &each.Amount, &each.Currency)
+		&each.Country, &each.OS, &each.OSVersion, &each.Browser, &each.Device, &each.AppVersion,
+		&each.Amount, &each.Currency)
 }
 
 // Recent lists the latest events.

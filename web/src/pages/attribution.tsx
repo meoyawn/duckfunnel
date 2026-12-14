@@ -6,7 +6,15 @@ import {
   get,
   type Money,
 } from "../api.ts"
-import { deviceName, exact, moneys, percent, systemName } from "../format.ts"
+import {
+  browserName,
+  combinedSystemName,
+  deviceName,
+  exact,
+  moneys,
+  percent,
+  systemName,
+} from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
 import { Empty, Report } from "../ui.tsx"
 
@@ -18,16 +26,22 @@ const BREAKDOWNS = [
   ["landing", "First page"],
   ["country", "Country"],
   ["os", "App's system"],
+  ["os_version", "App's OS version"],
+  ["browser", "Browser"],
   ["device", "First device"],
 ] as const
 
 const HEADINGS: Record<string, string> = {
   os: "Where people first had the app",
+  os_version: "Which OS release people first had the app on",
+  browser: "Which browser people first came in",
   device: "What people first came on",
 }
 
 function origin(by: string, value: string) {
   if (by === "os") return systemName(value)
+  if (by === "os_version") return combinedSystemName(value)
+  if (by === "browser") return browserName(value)
   if (by === "device") return deviceName(value)
   return value
 }
@@ -206,7 +220,10 @@ export function AttributionPage(props: { config: Config }) {
                             when={row.origin}
                             fallback={
                               <span class="unknown">
-                                {report().by === "os" ? "no app yet" : "not known"}
+                                {report().by === "os" ||
+                                report().by === "os_version"
+                                  ? "no app yet"
+                                  : "not known"}
                               </span>
                             }
                           >

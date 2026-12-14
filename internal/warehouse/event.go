@@ -38,6 +38,7 @@ type Event struct {
 
 	Country    string
 	OS         string
+	OSVersion  string
 	Browser    string
 	Device     string
 	AppVersion string

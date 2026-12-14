@@ -83,9 +83,11 @@ type ActiveDay struct {
 
 // Surface is where people use the product. What it leaves out, it does not narrow.
 type Surface struct {
-	Source string
-	OS     string
-	Device string
+	Source    string
+	OS        string
+	OSVersion string
+	Browser   string
+	Device    string
 }
 
 // Split is what active people can be split by, over time.
@@ -94,10 +96,11 @@ type Split struct{ value string }
 // NewSplitFromValue parses a submitted split; nothing does not split.
 func NewSplitFromValue(value string) (Split, error) {
 	switch value {
-	case byNothing, bySource, byOS, byDevice:
+	case byNothing, bySource, byOS, byOSVersion, byBrowser, byDevice, byAppVer:
 		return Split{value}, nil
 	default:
-		return Split{}, fmt.Errorf("split %q is not one of source, os, device", value)
+		return Split{}, fmt.Errorf(
+			"split %q is not one of source, os, os_version, browser, device, app_version", value)
 	}
 }
 
@@ -108,8 +111,15 @@ func (s Split) column() string {
 		return "source"
 	case byOS:
 		return "coalesce(os, '')"
+	case byOSVersion:
+		return `CASE WHEN os IS NULL AND os_version IS NULL THEN '' WHEN os_version IS NULL THEN os ` +
+			`WHEN os IS NULL THEN os_version ELSE os || ' ' || os_version END`
+	case byBrowser:
+		return "coalesce(browser, '')"
 	case byDevice:
 		return "coalesce(device, '')"
+	case byAppVer:
+		return "coalesce(app_version, '')"
 	default:
 		return "''"
 	}
@@ -134,7 +144,8 @@ func (w *Warehouse) Active(
 	query := `
 		WITH days AS (
 		  SELECT DISTINCT person, ` + by.column() + ` AS part, "time"::DATE AS day FROM activity
-		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND (? = '' OR os = ?) AND (? = '' OR device = ?)
+		  WHERE "name" IN ` + list + ` AND (? = '' OR source = ?) AND (? = '' OR os = ?)
+		    AND (? = '' OR os_version = ?) AND (? = '' OR browser = ?) AND (? = '' OR device = ?)
 		    AND "time" >= ? AND "time" < ?
 		),
 		parts AS (` + parts + `),
@@ -157,7 +168,8 @@ func (w *Warehouse) Active(
 		  (sum(d1) OVER w)::BIGINT, (sum(d7) OVER w)::BIGINT, (sum(d28) OVER w)::BIGINT
 		FROM totals WINDOW w AS (PARTITION BY part ORDER BY day) ORDER BY part = '', part, day`
 	start := r.From.Add(-(daysInMonth - 1) * day)
-	args = append(args, on.Source, on.Source, on.OS, on.OS, on.Device, on.Device, start, r.end(),
+	args = append(args, on.Source, on.Source, on.OS, on.OS, on.OSVersion, on.OSVersion,
+		on.Browser, on.Browser, on.Device, on.Device, start, r.end(),
 		start.Format(dateFormat), r.end().Format(dateFormat))
 	type row struct {
 		part string
@@ -198,30 +210,44 @@ type SourceActive struct {
 
 // SystemActive is an operating system's share of a surface.
 type SystemActive struct {
-	OS  string `json:"os"`
-	DAU int64  `json:"dau"`
-	WAU int64  `json:"wau"`
-	MAU int64  `json:"mau"`
+	OS       string          `json:"os"`
+	DAU      int64           `json:"dau"`
+	WAU      int64           `json:"wau"`
+	MAU      int64           `json:"mau"`
+	Versions []VersionActive `json:"versions,omitempty"`
+}
+
+// VersionActive is a coarse OS release's share of a surface's operating system.
+type VersionActive struct {
+	OSVersion string `json:"osVersion"`
+	DAU       int64  `json:"dau"`
+	WAU       int64  `json:"wau"`
+	MAU       int64  `json:"mau"`
 }
 
 // ActiveBySource counts the active people of each surface on one day.
 func (w *Warehouse) ActiveBySource(ctx context.Context, events []string, on time.Time) ([]SourceActive, error) {
 	type row struct {
-		source string
-		whole  bool
-		system SystemActive
+		source    string
+		whole     bool
+		wholeOS   bool
+		osVersion string
+		system    SystemActive
 	}
 	list, args := in(events)
 	query := `
-		SELECT source, grouping(os) = 1 AS whole, coalesce(os, ''),
+		SELECT source, grouping(os) = 1 AS whole, grouping(os_version) = 1 AS whole_os,
+		  coalesce(os, ''), coalesce(os_version, ''),
 		  count(DISTINCT person) FILTER ("time" >= ?) AS dau, count(DISTINCT person) FILTER ("time" >= ?) AS wau,
 		  count(DISTINCT person) AS mau
 		FROM activity WHERE "name" IN ` + list + ` AND "time" >= ? AND "time" < ?
-		GROUP BY GROUPING SETS ((source), (source, os)) ORDER BY whole DESC, mau DESC, 1, 3`
+		GROUP BY GROUPING SETS ((source), (source, os), (source, os, os_version))
+		ORDER BY whole DESC, whole_os DESC, mau DESC, 1, 4, 5`
 	all := append([]any{on, on.Add(-(daysInWeek - 1) * day)}, args...)
 	all = append(all, on.Add(-(daysInMonth-1)*day), on.Add(day))
 	rows, err := collect(ctx, w.db, query, all, func(rows *sql.Rows, each *row) error {
-		return rows.Scan(&each.source, &each.whole, &each.system.OS, &each.system.DAU, &each.system.WAU, &each.system.MAU)
+		return rows.Scan(&each.source, &each.whole, &each.wholeOS, &each.system.OS, &each.osVersion,
+			&each.system.DAU, &each.system.WAU, &each.system.MAU)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("active people by source: %w", err)
@@ -235,13 +261,41 @@ func (w *Warehouse) ActiveBySource(ctx context.Context, events []string, on time
 			})
 			continue
 		}
-		of(found, each.source).Systems = append(of(found, each.source).Systems, each.system)
+		src := of(found, each.source)
+		if each.wholeOS {
+			src.Systems = append(src.Systems, each.system)
+			continue
+		}
+		sys := systemOf(src.Systems, each.system.OS)
+		sys.Versions = append(sys.Versions, VersionActive{
+			OSVersion: each.osVersion, DAU: each.system.DAU, WAU: each.system.WAU, MAU: each.system.MAU,
+		})
 	}
+	trimEmptyVersions(found)
 	return found, w.addSeveral(ctx, events, on, found)
 }
 
 func of(all []SourceActive, source string) *SourceActive {
 	return &all[slices.IndexFunc(all, func(each SourceActive) bool { return each.Source == source })]
+}
+
+func systemOf(all []SystemActive, osName string) *SystemActive {
+	return &all[slices.IndexFunc(all, func(each SystemActive) bool { return each.OS == osName })]
+}
+
+func trimEmptyVersions(sources []SourceActive) {
+	for i := range sources {
+		for j := range sources[i].Systems {
+			sys := &sources[i].Systems[j]
+			if !slices.ContainsFunc(sys.Versions, func(v VersionActive) bool { return v.OSVersion != "" }) {
+				sys.Versions = nil
+				continue
+			}
+			slices.SortFunc(sys.Versions, func(a, b VersionActive) int {
+				return compareReleaseDesc(a.OSVersion, b.OSVersion, a.MAU, b.MAU)
+			})
+		}
+	}
 }
 
 func (w *Warehouse) addSeveral(ctx context.Context, events []string, on time.Time, into []SourceActive) error {
@@ -432,25 +486,30 @@ func stepCondition(step domain.Step) (string, []any) {
 type Breakdown struct{ value string }
 
 const (
-	byNothing  = ""
-	byChannel  = "channel"
-	bySource   = "source"
-	byCampaign = "campaign"
-	byReferrer = "referrer"
-	byLanding  = "landing"
-	byCountry  = "country"
-	byOS       = "os"
-	byDevice   = "device"
+	byNothing   = ""
+	byChannel   = "channel"
+	bySource    = "source"
+	byCampaign  = "campaign"
+	byReferrer  = "referrer"
+	byLanding   = "landing"
+	byCountry   = "country"
+	byOS        = "os"
+	byOSVersion = "os_version"
+	byBrowser   = "browser"
+	byDevice    = "device"
+	byAppVer    = "app_version"
 )
 
 // NewBreakdownFromValue parses a submitted breakdown.
 func NewBreakdownFromValue(value string) (Breakdown, error) {
 	switch value {
-	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry, byOS, byDevice:
+	case byNothing, byChannel, bySource, byCampaign, byReferrer, byLanding, byCountry, byOS, byOSVersion, byBrowser,
+		byDevice:
 		return Breakdown{value}, nil
 	default:
 		return Breakdown{}, fmt.Errorf(
-			"breakdown %q is not one of channel, source, campaign, referrer, landing, country, os, device", value)
+			"breakdown %q is not one of channel, source, campaign, referrer, landing, country, os, os_version, "+
+				"browser, device", value)
 	}
 }
 
@@ -475,7 +534,7 @@ func (b Breakdown) column() string {
 		return "p.landing"
 	case byCountry:
 		return "p.country"
-	case byOS, byDevice:
+	case byOS, byOSVersion, byBrowser, byDevice:
 		return "i.first"
 	default:
 		return "NULL"
@@ -483,12 +542,17 @@ func (b Breakdown) column() string {
 }
 
 // firsts is what the breakdown needs of each person's earliest events, as i.first: the system they first had the app
-// on, or the device they first came on.
+// on, the browser they used, or the device they first came on.
 func (b Breakdown) firsts() string {
 	switch b.value {
 	case byOS:
 		return `SELECT person, arg_min(os, "time") AS first FROM activity
 		  WHERE install IS NOT NULL AND os IS NOT NULL GROUP BY person`
+	case byOSVersion:
+		return `SELECT person, arg_min(CASE WHEN os_version IS NOT NULL THEN os || ' ' || os_version ELSE os END,
+		  "time") AS first FROM activity WHERE install IS NOT NULL AND os IS NOT NULL GROUP BY person`
+	case byBrowser:
+		return `SELECT person, arg_min(browser, "time") AS first FROM activity WHERE browser IS NOT NULL GROUP BY person`
 	case byDevice:
 		return `SELECT person, arg_min(device, "time") AS first FROM activity WHERE device IS NOT NULL GROUP BY person`
 	default:

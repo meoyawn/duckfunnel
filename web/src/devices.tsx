@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js"
-import type { DeviceShare } from "./api.ts"
+import type { BrowserShare, DeviceShare } from "./api.ts"
 import {
+  browserName,
   byDevice,
   deviceColor,
   deviceName,
@@ -113,3 +114,59 @@ export const DeviceCounts = (props: {
     )}
   </For>
 )
+
+/** Browsers side by side: who visited on each, and who is active on each. */
+export const BrowserTable = (props: {
+  browsers: BrowserShare[]
+  visitors: number
+  active: number
+}) => {
+  const most = (key: "visitors" | "mau") =>
+    Math.max(1, ...props.browsers.map(each => each[key]))
+  return (
+    <div class="scroll">
+      <table class="devices">
+        <thead>
+          <tr>
+            <th>Browser</th>
+            <th class="n">Visitors</th>
+            <th class="n">Share of visitors</th>
+            <th class="n">Active in 28 days</th>
+            <th class="n">Share of active</th>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={props.browsers}>
+            {(row, i) => {
+              const color = () =>
+                `var(--series-${Math.min(i() + 1, 6)})`
+              return (
+                <tr>
+                  <th scope="row">{browserName(row.browser)}</th>
+                  <td class="n">{number(row.visitors)}</td>
+                  <td class="n">
+                    <Share
+                      part={row.visitors}
+                      of={props.visitors}
+                      most={most("visitors")}
+                      color={color()}
+                    />
+                  </td>
+                  <td class="n">{number(row.mau)}</td>
+                  <td class="n">
+                    <Share
+                      part={row.mau}
+                      of={props.active}
+                      most={most("mau")}
+                      color={color()}
+                    />
+                  </td>
+                </tr>
+              )
+            }}
+          </For>
+        </tbody>
+      </table>
+    </div>
+  )
+}

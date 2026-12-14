@@ -164,6 +164,14 @@ components:
           pattern: "^[A-Z]{2}$"
         os:
           $ref: "#/components/schemas/System"
+        os_version:
+          type: string
+          maxLength: 40
+          description: Coarse operating system release, such as `14`, `18.5`, `26.4` or `11`.
+        browser:
+          type: string
+          maxLength: 40
+          description: Browser name when the client knows better than its user agent (for example, `brave`).
         device:
           $ref: "#/components/schemas/Device"
         app_version:
@@ -229,12 +237,20 @@ components:
           description: The page they have open. Only its path is kept.
         user_agent:
           type: string
-          description: Read for the device and system; bots are not online.
+          description: Read for the browser, device and system; bots are not online.
         country:
           type: string
           pattern: "^[A-Z]{2}$"
         os:
           $ref: "#/components/schemas/System"
+        os_version:
+          type: string
+          maxLength: 40
+          description: Coarse operating system release, such as `14`, `18.5`, `26.4` or `11`.
+        browser:
+          type: string
+          maxLength: 40
+          description: Browser name when the client knows better than its user agent (for example, `brave`).
         device:
           $ref: "#/components/schemas/Device"
     Forget:

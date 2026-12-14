@@ -38,13 +38,15 @@ const sqlHelp = `Runs one read-only DuckDB 2 SQL statement on a copy of the proj
 
 Tables:
   events(id UUID, "time" TIMESTAMP, received TIMESTAMP, source VARCHAR, "name" VARCHAR, person UUID, path, channel,
-    referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content, country, os, browser, device (phone, tablet,
-    desktop, tv, other), app_version, amount BIGINT in the currency's smallest unit, currency VARCHAR, properties JSON)
+    referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content, country, os, os_version, browser, device
+    (phone, tablet, desktop, tv, other), app_version, amount BIGINT in the currency's smallest unit, currency VARCHAR,
+    properties JSON)
   people(person UUID, has_account BOOLEAN, first_seen TIMESTAMP, last_seen TIMESTAMP, first_touch TIMESTAMP, channel,
     referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content, landing, country), attributed by first visit
 
 "source" is the client that sent the event, such as web, app or backend. An app's native and browser builds may share
-one: "browser" is null for what a native app or a backend sent, and for a browser duckfunnel does not know.
+one: "os_version" is a coarse OS release such as 14, 18.5, 26.4 or 11 (null when unknown), and "browser" is null for
+what a native app or a backend sent, and for a browser duckfunnel does not know.
 Both tables leave out people hidden from reports, such as the team. Join on person. Answers stop at 1000 rows.
 There are no email addresses, account IDs or device IDs here.`
 
@@ -115,18 +117,20 @@ type funnelInput struct {
 
 type attributionInput struct {
 	Funnel string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
-	By     string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, landing, country, os or device"`
+	By     string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, os, os_version, browser, device"`
 	From   string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
 	To     string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
 }
 
 type activeInput struct {
-	Source string `json:"source,omitempty" jsonschema:"only one surface, such as app or web"`
-	OS     string `json:"os,omitempty" jsonschema:"only one system: ios, android, macos, windows, linux or chromeos"`
-	Device string `json:"device,omitempty" jsonschema:"only one device: phone, tablet, desktop, tv or other"`
-	Split  string `json:"split,omitempty" jsonschema:"source, os or device, for days of each; someone on two is in both"`
-	From   string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01"`
-	To     string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
+	Source    string `json:"source,omitempty" jsonschema:"only one surface, such as app or web"`
+	OS        string `json:"os,omitempty" jsonschema:"only one system: ios, android, macos, windows, linux or chromeos"`
+	OSVersion string `json:"os_version,omitempty" jsonschema:"only one coarse OS release, such as 14 or 18.5"`
+	Browser   string `json:"browser,omitempty" jsonschema:"only one browser, such as chrome, safari or firefox"`
+	Device    string `json:"device,omitempty" jsonschema:"only one device: phone, tablet, desktop, tv or other"`
+	Split     string `json:"split,omitempty" jsonschema:"source, os, os_version, browser, device or app_version"`
+	From      string `json:"from,omitempty" jsonschema:"first day, like 2026-11-01"`
+	To        string `json:"to,omitempty" jsonschema:"last day, like 2026-11-30"`
 }
 
 type retentionInput struct {
@@ -269,7 +273,9 @@ func (s *Server) toolActive(
 	if err != nil {
 		return nil, nil, err
 	}
-	on := warehouse.Surface{Source: input.Source, OS: input.OS, Device: input.Device}
+	on := warehouse.Surface{
+		Source: input.Source, OS: input.OS, OSVersion: input.OSVersion, Browser: input.Browser, Device: input.Device,
+	}
 	answer, err := makeActive(ctx, &membership.Project, s.warehouse, on, input.Split, asked)
 	return nil, answer, s.toolError(ctx, err)
 }

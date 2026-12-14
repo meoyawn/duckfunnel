@@ -40,8 +40,8 @@ func snapshotTables() []string {
 	return []string{
 		`CREATE TABLE snap.events AS
 		 SELECT id, "time", received, source, "name", person, path, channel, referrer, utm_source, utm_medium,
-		   utm_campaign, utm_term, utm_content, country, os, browser, device, app_version, amount, currency,
-		   properties::JSON AS properties
+		   utm_campaign, utm_term, utm_content, country, os, os_version, browser, device, app_version, amount,
+		   currency, properties::JSON AS properties
 		 FROM activity ORDER BY "time"`,
 		`CREATE TABLE snap.people AS
 		 SELECT p.id AS person, p.account IS NOT NULL AS has_account, p.first_seen, max(a."time") AS last_seen,

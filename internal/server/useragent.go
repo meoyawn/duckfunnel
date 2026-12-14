@@ -1,8 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/meoyawn/duckfunnel/internal/openapi"
@@ -21,6 +24,9 @@ const (
 	deviceDesktop = string(openapi.DeviceDesktop)
 	deviceTV      = string(openapi.DeviceTv)
 	deviceOther   = string(openapi.DeviceOther)
+
+	browserSafari       = "safari"
+	safariSyncedOSMajor = 26
 )
 
 var devices = []string{devicePhone, deviceTablet, deviceDesktop, deviceTV, deviceOther}
@@ -36,7 +42,20 @@ var (
 )
 
 // agent is what a browser says it is.
-type agent struct{ os, browser, device string }
+type agent struct{ os, osVersion, browser, device string }
+
+var (
+	reNumericVersion = regexp.MustCompile(`^(?:version\s+)?(\d{1,3})(?:\.(\d{1,2}))?(?:\.\d+)?(?:\s*\([^)]*\))?$`)
+	reChromeOSVer    = regexp.MustCompile(`^(\d{1,5})(?:\.(\d{1,2}))?(?:\.\d+)*$`)
+	reLinuxDistro    = regexp.MustCompile(`^([a-z][a-z0-9_-]{0,19})(?:\s+(\d{1,3}(?:\.\d{1,2})?))?$`)
+	reBrowserName    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	reIOSOS          = regexp.MustCompile(`CPU (?:iPhone )?OS (\d+)(?:[_.](\d+))?`)
+	reSafariVersion  = regexp.MustCompile(`Version/(\d{1,3})(?:\.(\d{1,2}))?`)
+	reAndroidVer     = regexp.MustCompile(`Android (\d{1,2})(?:\.(\d{1,2}))?`)
+	reMacOSXVer      = regexp.MustCompile(`Mac OS X (\d{1,2})[_.](\d{1,2})`)
+	reWindowsNT      = regexp.MustCompile(`Windows NT (\d+)\.(\d+)`)
+	reChromeOSAgent  = regexp.MustCompile(`CrOS \S+ (\d{1,5})`)
+)
 
 // bots are parts of the user agents of programs; people's browsers have none of them.
 var bots = []string{
@@ -70,8 +89,24 @@ func isReviewerAddress(address string) bool {
 	return false
 }
 
-func parseAgent(userAgent string) agent {
-	return agent{agentOS(userAgent), agentBrowser(userAgent), agentDevice(userAgent)}
+// resolveClient resolves system, coarse OS version, browser and device from explicit client fields and user_agent.
+func resolveClient(userAgent, osName, osVersion, browser, device string) agent {
+	out := agent{
+		os:      osName,
+		browser: cleanBrowser(browser),
+		device:  device,
+	}
+	if userAgent != "" {
+		out.browser = cmp.Or(out.browser, agentBrowser(userAgent))
+		out.os = cmp.Or(out.os, agentOS(userAgent))
+		out.device = cmp.Or(out.device, agentDevice(userAgent))
+	}
+	out.os, out.device = settle(out.os, out.device)
+	out.osVersion = cleanOSVersion(out.os, osVersion)
+	if out.osVersion == "" && userAgent != "" {
+		out.osVersion = parseAgentOSVersion(userAgent, out.os, out.browser)
+	}
+	return out
 }
 
 func agentOS(userAgent string) string {
@@ -106,7 +141,7 @@ func agentBrowser(userAgent string) string {
 		{"Firefox", "firefox"},
 		{"CriOS", "chrome"},
 		{"Chrome", "chrome"},
-		{"Safari", "safari"},
+		{"Safari", browserSafari},
 	} {
 		if strings.Contains(userAgent, each[0]) {
 			return each[1]
@@ -153,5 +188,144 @@ func settle(system, device string) (string, string) {
 		return osIOS, device
 	default:
 		return system, device
+	}
+}
+
+func cleanBrowser(raw string) string {
+	cleaned := strings.ToLower(strings.TrimSpace(cut(raw, maxVersion)))
+	if !reBrowserName.MatchString(cleaned) {
+		return ""
+	}
+	return cleaned
+}
+
+// cleanOSVersion keeps only coarse, low-entropy OS release values and drops vendor build fingerprints.
+func cleanOSVersion(system, raw string) string {
+	cleaned := strings.Join(strings.Fields(strings.ToLower(cut(raw, maxVersion))), " ")
+	if cleaned == "" {
+		return ""
+	}
+	if system == osLinux {
+		return cleanLinuxVersion(cleaned)
+	}
+	if system == osChrome {
+		if match := reChromeOSVer.FindStringSubmatch(cleaned); match != nil {
+			return match[1]
+		}
+		return ""
+	}
+	if match := reNumericVersion.FindStringSubmatch(cleaned); match != nil {
+		return formatMajorMinor(match[1], match[2])
+	}
+	return ""
+}
+
+func cleanLinuxVersion(cleaned string) string {
+	if match := reNumericVersion.FindStringSubmatch(cleaned); match != nil {
+		return formatMajorMinor(match[1], match[2])
+	}
+	if match := reLinuxDistro.FindStringSubmatch(cleaned); match != nil {
+		if match[2] == "" {
+			return match[1]
+		}
+		return match[1] + " " + match[2]
+	}
+	return ""
+}
+
+func formatMajorMinor(major, minor string) string {
+	if minor == "" || minor == "0" {
+		return major
+	}
+	return major + "." + minor
+}
+
+// parseAgentOSVersion reads a coarse OS version from user_agent after system and device have settled, skipping frozen
+// placeholder tokens such as macOS 10_15_7, Windows NT 10.0 and Chromium's reduced Android 10; K.
+func parseAgentOSVersion(userAgent, system, browser string) string {
+	switch system {
+	case osIOS:
+		return parseIOSAgentVersion(userAgent, browser)
+	case osAndroid:
+		return parseAndroidAgentVersion(userAgent)
+	case osMacOS:
+		return parseMacOSAgentVersion(userAgent)
+	case osWindows:
+		return parseWindowsAgentVersion(userAgent)
+	case osChrome:
+		if match := reChromeOSAgent.FindStringSubmatch(userAgent); match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
+
+func parseIOSAgentVersion(userAgent, browser string) string {
+	if match := reIOSOS.FindStringSubmatch(userAgent); match != nil {
+		major, minor := match[1], match[2]
+		// Starting with iOS 26, Safari freezes CPU OS at 18_6/18_7 while Version/ carries the iOS release.
+		if major == "18" && (minor == "6" || minor == "7") && browser == browserSafari {
+			if safariMajor, safariVer := safariRelease(userAgent); safariMajor >= safariSyncedOSMajor {
+				return safariVer
+			}
+		}
+		return formatMajorMinor(major, minor)
+	}
+	// iPadOS Desktop Mode says Macintosh, settled to iOS when device is tablet.
+	if strings.Contains(userAgent, "Macintosh") && browser == browserSafari {
+		_, safariVer := safariRelease(userAgent)
+		return safariVer
+	}
+	return ""
+}
+
+func safariRelease(userAgent string) (int, string) {
+	if containsAny(userAgent, []string{"CriOS", "FxiOS", "EdgiOS"}) || !strings.Contains(userAgent, "Safari") {
+		return 0, ""
+	}
+	match := reSafariVersion.FindStringSubmatch(userAgent)
+	if match == nil {
+		return 0, ""
+	}
+	major, _ := strconv.Atoi(match[1])
+	return major, formatMajorMinor(match[1], match[2])
+}
+
+func parseAndroidAgentVersion(userAgent string) string {
+	if strings.Contains(userAgent, "; Android 10; K)") || strings.Contains(userAgent, "; Android 10; K;") {
+		return ""
+	}
+	match := reAndroidVer.FindStringSubmatch(userAgent)
+	if match == nil {
+		return ""
+	}
+	return formatMajorMinor(match[1], match[2])
+}
+
+func parseMacOSAgentVersion(userAgent string) string {
+	match := reMacOSXVer.FindStringSubmatch(userAgent)
+	if match == nil {
+		return ""
+	}
+	if match[1] == "10" && match[2] == "15" {
+		return ""
+	}
+	return formatMajorMinor(match[1], match[2])
+}
+
+func parseWindowsAgentVersion(userAgent string) string {
+	match := reWindowsNT.FindStringSubmatch(userAgent)
+	if match == nil {
+		return ""
+	}
+	switch match[1] + "." + match[2] {
+	case "6.3":
+		return "8.1"
+	case "6.2":
+		return "8"
+	case "6.1":
+		return "7"
+	default:
+		return ""
 	}
 }

@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -200,23 +199,21 @@ func (f sender) event(sent openapi.NewEvent, now time.Time) (*warehouse.Event, e
 	if err != nil || !keep {
 		return nil, err
 	}
+	resolved := resolveClient(
+		agent, string(given(sent.Os)), given(sent.OsVersion), given(sent.Browser), string(given(sent.Device)),
+	)
 	event := &warehouse.Event{
 		// The same event sent twice, by the same client, is one event.
 		ID:   uuid.NewSHA1(uuid.NameSpaceURL, []byte(f.project.ID+"/"+f.client.Name+"/"+sent.Id)),
 		Time: at, Received: now, Source: f.client.Name, Name: sent.Name,
 		Visitor: given(sent.Visitor), Install: given(sent.Install), Account: given(sent.Account),
-		Country: given(sent.Country), OS: string(given(sent.Os)), Device: string(given(sent.Device)),
+		Country: given(sent.Country), OS: resolved.os, OSVersion: resolved.osVersion,
+		Browser: resolved.browser, Device: resolved.device,
 		AppVersion: cut(given(sent.AppVersion), maxVersion), Amount: sent.Amount, Currency: given(sent.Currency),
 	}
 	if email := given(sent.Email); email != "" {
 		event.Email = f.project.HashEmail(email)
 	}
-	if agent != "" {
-		browser := parseAgent(agent)
-		event.Browser = browser.browser
-		event.OS, event.Device = cmp.Or(event.OS, browser.os), cmp.Or(event.Device, browser.device)
-	}
-	event.OS, event.Device = settle(event.OS, event.Device)
 	if address := given(sent.Url); address != "" {
 		page, err := wholeURL(address)
 		if err != nil {

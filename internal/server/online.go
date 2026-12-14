@@ -36,14 +36,16 @@ type presence struct {
 
 // here is someone with one of the product's clients in front of them.
 type here struct {
-	source  string
-	names   []warehouse.Alias
-	since   time.Time
-	last    time.Time
-	path    string
-	country string
-	os      string
-	device  string
+	source    string
+	names     []warehouse.Alias
+	since     time.Time
+	last      time.Time
+	path      string
+	country   string
+	os        string
+	osVersion string
+	browser   string
+	device    string
 }
 
 func newPresence() *presence {
@@ -137,7 +139,7 @@ func (s *Server) sayOnline(w http.ResponseWriter, r *http.Request, from sender) 
 func (f sender) here(sent openapi.Online, now time.Time) (*here, error) {
 	one := &here{
 		source: f.client.Name, since: now, last: now, country: given(sent.Country), os: string(given(sent.Os)),
-		device: string(given(sent.Device)),
+		osVersion: given(sent.OsVersion), browser: given(sent.Browser), device: string(given(sent.Device)),
 		names: []warehouse.Alias{
 			{Kind: domain.AliasAccount(), Value: given(sent.Account)},
 			{Kind: domain.AliasInstall(), Value: given(sent.Install)},
@@ -151,14 +153,12 @@ func (f sender) here(sent openapi.Online, now time.Time) (*here, error) {
 	if f.client.Kind == domain.ClientPublic() && isReviewerAddress(f.caller) {
 		return nil, nil
 	}
-	if agent := given(sent.UserAgent); agent != "" {
-		if isBot(agent) {
-			return nil, nil
-		}
-		parsed := parseAgent(agent)
-		one.os, one.device = cmp.Or(one.os, parsed.os), cmp.Or(one.device, parsed.device)
+	agent := given(sent.UserAgent)
+	if agent != "" && isBot(agent) {
+		return nil, nil
 	}
-	one.os, one.device = settle(one.os, one.device)
+	resolved := resolveClient(agent, one.os, one.osVersion, one.browser, one.device)
+	one.os, one.osVersion, one.browser, one.device = resolved.os, resolved.osVersion, resolved.browser, resolved.device
 	if address := given(sent.Url); address != "" {
 		page, err := wholeURL(address)
 		if err != nil {
@@ -194,29 +194,38 @@ type onlineDevice struct {
 	People int    `json:"people"`
 }
 
+type onlineBrowser struct {
+	Browser string `json:"browser"`
+	People  int    `json:"people"`
+}
+
 type onlineSource struct {
-	Source  string         `json:"source"`
-	People  int            `json:"people"`
-	Systems []onlineSystem `json:"systems"`
-	Devices []onlineDevice `json:"devices"`
+	Source   string          `json:"source"`
+	People   int             `json:"people"`
+	Systems  []onlineSystem  `json:"systems"`
+	Devices  []onlineDevice  `json:"devices"`
+	Browsers []onlineBrowser `json:"browsers,omitempty"`
 }
 
 type onlinePerson struct {
 	// Person is who they are, when an event has said so.
-	Person  *string `json:"person"`
-	Source  string  `json:"source"`
-	Path    string  `json:"path"`
-	Country string  `json:"country"`
-	OS      string  `json:"os"`
-	Device  string  `json:"device"`
-	Since   string  `json:"since"`
+	Person    *string `json:"person"`
+	Source    string  `json:"source"`
+	Path      string  `json:"path"`
+	Country   string  `json:"country"`
+	OS        string  `json:"os"`
+	OSVersion string  `json:"osVersion"`
+	Browser   string  `json:"browser"`
+	Device    string  `json:"device"`
+	Since     string  `json:"since"`
 }
 
 type onlineReport struct {
 	People int `json:"people"`
 	// Devices splits everyone by what they have in front of them. Someone on two is in both.
-	Devices []onlineDevice `json:"devices"`
-	Sources []onlineSource `json:"sources"`
+	Devices  []onlineDevice  `json:"devices"`
+	Browsers []onlineBrowser `json:"browsers,omitempty"`
+	Sources  []onlineSource  `json:"sources"`
 	// Rows is one per person and client, the latest to come first.
 	Rows []onlinePerson `json:"rows"`
 }
@@ -232,9 +241,9 @@ func makeOnline(ctx context.Context, from *presence, open *warehouse.Warehouse) 
 		return nil, err
 	}
 	answer := &onlineReport{Sources: []onlineSource{}, Rows: []onlinePerson{}}
-	people, devices, bySource := crowd{}, groups{}, map[string]*onSource{}
+	people, devices, browsers, bySource := crowd{}, groups{}, groups{}, map[string]*onSource{}
 	for _, source := range sources {
-		bySource[source] = &onSource{crowd{}, groups{}, groups{}}
+		bySource[source] = &onSource{crowd{}, groups{}, groups{}, groups{}}
 	}
 	for _, one := range all {
 		found, who := one.identify(known)
@@ -247,10 +256,17 @@ func makeOnline(ctx context.Context, from *presence, open *warehouse.Warehouse) 
 		}
 		people[who] = true
 		devices.add(one.device, who)
+		if one.browser != "" {
+			browsers.add(one.browser, who)
+		}
 		on.add(who, one)
 	}
 	answer.People = len(people)
 	answer.Devices = counted(devices, func(device string, people int) onlineDevice { return onlineDevice{device, people} })
+	if len(browsers) > 0 {
+		answer.Browsers = counted(browsers,
+			func(browser string, people int) onlineBrowser { return onlineBrowser{browser, people} })
+	}
 	for _, source := range sources {
 		answer.Sources = append(answer.Sources, bySource[source].report(source))
 	}
@@ -282,31 +298,41 @@ func counted[T any](g groups, each func(part string, people int) T) []T {
 	return found
 }
 
-// onSource is the people of one client, and of each system and device there.
+// onSource is the people of one client, and of each system, device and browser there.
 type onSource struct {
-	people  crowd
-	systems groups
-	devices groups
+	people   crowd
+	systems  groups
+	devices  groups
+	browsers groups
 }
 
 func (o *onSource) add(who string, one here) {
 	o.people[who] = true
 	o.systems.add(one.os, who)
 	o.devices.add(one.device, who)
+	if one.browser != "" {
+		o.browsers.add(one.browser, who)
+	}
 }
 
 func (o *onSource) report(source string) onlineSource {
+	var browsers []onlineBrowser
+	if len(o.browsers) > 0 {
+		browsers = counted(o.browsers,
+			func(browser string, people int) onlineBrowser { return onlineBrowser{browser, people} })
+	}
 	return onlineSource{
 		Source: source, People: len(o.people),
-		Systems: counted(o.systems, func(system string, people int) onlineSystem { return onlineSystem{system, people} }),
-		Devices: counted(o.devices, func(device string, people int) onlineDevice { return onlineDevice{device, people} }),
+		Systems:  counted(o.systems, func(system string, people int) onlineSystem { return onlineSystem{system, people} }),
+		Devices:  counted(o.devices, func(device string, people int) onlineDevice { return onlineDevice{device, people} }),
+		Browsers: browsers,
 	}
 }
 
 func (h here) row(found *warehouse.FoundPerson) onlinePerson {
 	row := onlinePerson{
-		Source: h.source, Path: h.path, Country: h.country, OS: h.os, Device: h.device,
-		Since: h.since.Format(time.RFC3339),
+		Source: h.source, Path: h.path, Country: h.country, OS: h.os, OSVersion: h.osVersion,
+		Browser: h.browser, Device: h.device, Since: h.since.Format(time.RFC3339),
 	}
 	if found != nil {
 		id := found.ID.String()

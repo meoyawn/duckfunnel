@@ -2,7 +2,7 @@ import { createMemo, For, Show } from "solid-js"
 import { get, type Overview } from "../api.ts"
 import { FunnelSteps } from "../charts/funnel-steps.tsx"
 import { LineChart } from "../charts/line-chart.tsx"
-import { DeviceTable } from "../devices.tsx"
+import { BrowserTable, DeviceTable } from "../devices.tsx"
 import {
   byDevice,
   date,
@@ -114,6 +114,17 @@ export function OverviewPage() {
                 <h2>Phone, tablet or desktop</h2>
                 <DeviceTable
                   devices={report().devices}
+                  visitors={report().visitors.now}
+                  active={report().active?.mau ?? 0}
+                />
+              </section>
+            </Show>
+
+            <Show when={report().browsers.length > 0}>
+              <section class="panel">
+                <h2>Browsers</h2>
+                <BrowserTable
+                  browsers={report().browsers}
                   visitors={report().visitors.now}
                   active={report().active?.mau ?? 0}
                 />

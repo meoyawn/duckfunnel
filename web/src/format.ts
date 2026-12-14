@@ -75,6 +75,38 @@ const SYSTEMS: Record<string, string> = {
 /** An operating system by the name people know it by. */
 export const systemName = (os: string) => SYSTEMS[os] ?? (os || "unknown")
 
+/** An operating system and its coarse release version, when known. */
+export function systemVersionName(os: string, osVersion?: string | null) {
+  if (!os) return osVersion || "unknown"
+  if (!osVersion) return systemName(os)
+  if (os === "linux") return `Linux · ${osVersion}`
+  return `${systemName(os)} ${osVersion}`
+}
+
+/** Formats a combined `"os os_version"` string such as `"android 14"`. */
+export function combinedSystemName(value: string) {
+  const space = value.indexOf(" ")
+  if (space < 0) return systemName(value)
+  return systemVersionName(value.slice(0, space), value.slice(space + 1))
+}
+
+const BROWSERS: Record<string, string> = {
+  chrome: "Chrome",
+  safari: "Safari",
+  firefox: "Firefox",
+  edge: "Edge",
+  brave: "Brave",
+  opera: "Opera",
+  samsung: "Samsung Internet",
+  yandex: "Yandex",
+  vivaldi: "Vivaldi",
+  duckduckgo: "DuckDuckGo",
+}
+
+export const browserName = (browser: string) =>
+  BROWSERS[browser] ??
+  (browser ? browser.charAt(0).toUpperCase() + browser.slice(1) : "Not known")
+
 /** Devices as they read best: in a hand, then on a desk, then the rest. */
 export const DEVICES = ["phone", "tablet", "desktop", "tv", "other"]
 
