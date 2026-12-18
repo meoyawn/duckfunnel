@@ -125,10 +125,18 @@ export type Overview = {
 export type Attribution = {
   funnel: string
   by: string
+  /** What ranks the rows and their links, the most first: people, paying or revenue. */
+  sort: string
   steps: string[]
   rows: {
     origin: string
+    /** The people with no first visit on record: always the last row. */
+    unknown?: boolean
+    /** The kind of place most of a source's people came from. */
+    channel?: string
     people: number[]
+    /** Who paid in the range, and what they paid in it. */
+    paying: number
     revenue: Money[]
     links: AttributionLink[]
   }[]
@@ -144,6 +152,7 @@ export type AttributionLink = {
   term?: string
   content?: string
   people: number[]
+  paying: number
   revenue: Money[]
 }
 

@@ -191,14 +191,18 @@ func (s *Server) readFunnel(_ http.ResponseWriter, r *http.Request) (any, error)
 }
 
 type attributionReport struct {
-	Funnel string                     `json:"funnel"`
-	By     string                     `json:"by"`
-	Steps  []string                   `json:"steps"`
-	Rows   []warehouse.AttributionRow `json:"rows"`
+	Funnel string `json:"funnel"`
+	By     string `json:"by"`
+	// Sort is what ranks the rows, and the links in each, the most first: the one asked for, else revenue when the
+	// range has any, else people. The unknown row is always last.
+	Sort  string                     `json:"sort"`
+	Steps []string                   `json:"steps"`
+	Rows  []warehouse.AttributionRow `json:"rows"`
 }
 
 func makeAttribution(
-	ctx context.Context, project *control.Project, open *warehouse.Warehouse, funnelID, by string, r warehouse.Range,
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, funnelID, by, sort string,
+	r warehouse.Range,
 ) (*attributionReport, error) {
 	funnel, err := project.Config.Funnel(funnelID)
 	if err != nil {
@@ -211,11 +215,15 @@ func makeAttribution(
 	if by == "" {
 		breakdown = warehouse.BreakdownChannel()
 	}
-	rows, err := open.Attribution(ctx, funnel, breakdown, r)
+	ranking, err := warehouse.NewAttributionSortFromValue(sort)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
+	rows, ranked, err := open.Attribution(ctx, funnel, breakdown, ranking, r)
 	if err != nil {
 		return nil, err
 	}
-	answer := &attributionReport{Funnel: funnel.ID, By: breakdown.String(), Rows: rows}
+	answer := &attributionReport{Funnel: funnel.ID, By: breakdown.String(), Sort: ranked.String(), Rows: rows}
 	for _, step := range funnel.Steps {
 		answer.Steps = append(answer.Steps, step.Label)
 	}
@@ -232,7 +240,8 @@ func (s *Server) readAttribution(_ http.ResponseWriter, r *http.Request) (any, e
 		return nil, err
 	}
 	query := r.URL.Query()
-	return makeAttribution(r.Context(), &membership.Project, open, query.Get("funnel"), query.Get("by"), asked)
+	return makeAttribution(
+		r.Context(), &membership.Project, open, query.Get("funnel"), query.Get("by"), query.Get("sort"), asked)
 }
 
 type activeReport struct {

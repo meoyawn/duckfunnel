@@ -124,6 +124,7 @@ type funnelInput struct {
 type attributionInput struct {
 	Funnel string `json:"funnel,omitempty" jsonschema:"funnel id; the first one when left out"`
 	By     string `json:"by,omitempty" jsonschema:"channel, source, campaign, referrer, os, os_version, browser, device"`
+	Sort   string `json:"sort,omitempty" jsonschema:"people, paying or revenue, most first; revenue if the range has any"`
 	From   string `json:"from,omitempty" jsonschema:"first day people entered, like 2026-11-01"`
 	To     string `json:"to,omitempty" jsonschema:"last day people entered, like 2026-11-30"`
 }
@@ -188,8 +189,10 @@ func (s *Server) addTools(server *mcp.Server) {
 	mcp.AddTool(server, reader("funnel", "Funnel",
 		"How many of the people who entered in a range reached each step, and how long it took."), s.toolFunnel)
 	mcp.AddTool(server, reader("attribution", "Attribution",
-		"The funnel split by where people first came from, with what they paid, and each origin by link: the site it was "+
-			"on and the labels it carried."), s.toolAttribution)
+		"The funnel split by where people first came from, and each origin by link: the site it was on and the labels "+
+			"it carried. Paying and revenue are whoever paid in the range and what they paid in it, by where they first "+
+			"came from; the unknown row has no first visit on record, so the rows add up to the range's revenue."),
+		s.toolAttribution)
 	mcp.AddTool(server, reader("active", "Active people",
 		"DAU, WAU (7 days) and MAU (28 days) per day, and per surface, operating system and device."), s.toolActive)
 	mcp.AddTool(server, reader("retention", "Retention",
@@ -264,7 +267,7 @@ func (s *Server) toolAttribution(
 	if err != nil {
 		return nil, nil, err
 	}
-	answer, err := makeAttribution(ctx, &membership.Project, s.warehouse, input.Funnel, input.By, asked)
+	answer, err := makeAttribution(ctx, &membership.Project, s.warehouse, input.Funnel, input.By, input.Sort, asked)
 	return nil, answer, s.toolError(ctx, err)
 }
 

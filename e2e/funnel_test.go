@@ -123,9 +123,9 @@ func TestPersonIsOneAcrossClients(t *testing.T) {
 			`{"Origin":"social","People":[1,0,0,0],"Revenue":[]}]`)
 
 	rows = read[attribution](s.owner, "/api/attribution?by=os&"+november).Rows
-	expectJSON(t, "by the system they have the app on", rows,
-		`[{"Origin":"","People":[1,0,0,0],"Revenue":[]},`+
-			`{"Origin":"ios","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]}]`)
+	expectJSON(t, "by the system they have the app on, who paid first", rows,
+		`[{"Origin":"ios","People":[1,1,1,1],"Revenue":[{"Currency":"usd","Amount":900}]},`+
+			`{"Origin":"","People":[1,0,0,0],"Revenue":[]}]`)
 
 	again := s.send(s.backend, "/v1/in", object{"events": []object{{
 		"id": "in_1", "name": "paid", "email": "ann@example.com", "amount": 900, "currency": "usd",
@@ -299,18 +299,18 @@ func TestAttributionLinks(t *testing.T) {
 		object{"name": "paid", "account": "a2", "amount": 100, "currency": "eur", "time": "2026-11-04T10:00:00Z"},
 	)
 	expectJSON(t, "by channel", s.links("channel"), `{`+
-		`"direct":[{"channel":"direct","people":[1,0,0,0],"revenue":[]}],`+
+		`"direct":[{"channel":"direct","people":[1,0,0,0],"paying":0,"revenue":[]}],`+
 		`"email":[`+
 		`{"channel":"email","source":"news","medium":"email","campaign":"launch","content":"a",`+
-		`"people":[2,0,0,0],"revenue":[]},`+
+		`"people":[2,0,0,0],"paying":0,"revenue":[]},`+
 		`{"channel":"email","source":"news","medium":"email","campaign":"launch","content":"b",`+
-		`"people":[1,0,0,0],"revenue":[]}],`+
+		`"people":[1,0,0,0],"paying":0,"revenue":[]}],`+
 		`"referral":[`+
-		`{"channel":"referral","referrer":"blog.example.org","people":[2,0,0,0],"revenue":[]},`+
-		`{"channel":"referral","referrer":"github.com","people":[1,0,0,0],`+
+		`{"channel":"referral","referrer":"blog.example.org","people":[2,0,0,0],"paying":0,"revenue":[]},`+
+		`{"channel":"referral","referrer":"github.com","people":[1,0,0,0],"paying":1,`+
 		`"revenue":[{"currency":"usd","amount":900},{"currency":"eur","amount":100}]}],`+
 		`"social":[{"channel":"social","referrer":"news.ycombinator.com","source":"maker",`+
-		`"people":[1,0,0,0],"revenue":[]}]}`)
+		`"people":[1,0,0,0],"paying":0,"revenue":[]}]}`)
 	expectJSON(t, "by campaign", len(s.links("campaign")["launch"]), "2")
 
 	// Only the links that brought the most are sent.
@@ -321,13 +321,13 @@ func TestAttributionLinks(t *testing.T) {
 	links := s.links("channel")["referral"]
 	expect(t, "how many links", len(links), 50)
 	expectJSON(t, "the first of them", links[0],
-		`{"channel":"referral","referrer":"blog.example.org","people":[2,0,0,0],"revenue":[]}`)
+		`{"channel":"referral","referrer":"blog.example.org","people":[2,0,0,0],"paying":0,"revenue":[]}`)
 }
 
 func (s *shop) links(by string) map[string][]json.RawMessage {
 	s.t.Helper()
 	found := map[string][]json.RawMessage{}
-	for _, row := range read[linked](s.owner, "/api/attribution?by="+by+"&"+november).Rows {
+	for _, row := range read[linked](s.owner, "/api/attribution?sort=people&by="+by+"&"+november).Rows {
 		found[row.Origin] = row.Links
 	}
 	return found

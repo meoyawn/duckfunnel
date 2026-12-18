@@ -987,6 +987,42 @@ tfoot th {
   font-weight: 400;
 }
 
+/* The kind of place a row's people came from, beside what it is called. */
+.tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 450;
+  white-space: nowrap;
+}
+
+/* A column the rows can be ranked by. */
+.sorter {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sorter:hover {
+  color: var(--accent);
+}
+
+.sorter[aria-pressed="true"] {
+  color: var(--ink);
+}
+
+.sorter[aria-pressed="true"]::after {
+  content: " ↓";
+}
+
 .sub code {
   font-size: 12px;
 }

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import {
   type Attribution,
@@ -16,6 +17,7 @@ import {
   systemName,
 } from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
+import { go, url } from "../router.ts"
 import { Empty, Report } from "../ui.tsx"
 
 const BREAKDOWNS = [
@@ -30,6 +32,9 @@ const BREAKDOWNS = [
   ["browser", "Browser"],
   ["device", "First device"],
 ] as const
+
+/** Breakdowns by the first visit, which some people have none of on record. */
+const TOUCHES = new Set(["channel", "source", "campaign", "referrer", "landing"])
 
 const HEADINGS: Record<string, string> = {
   os: "Where people first had the app",
@@ -69,8 +74,33 @@ function parts(link: AttributionLink, under: string) {
 
 type Row = Attribution["rows"][number]
 
+/** Tells rows apart: the unknown one has no origin, like the row of people who came by none. */
+const key = (row: Row) => (row.unknown ? "\u0000unknown" : row.origin)
+
+/** The address with one of its own settings changed; the address keeps them across reloads. */
+function choose(name: string, value: string) {
+  const next = new URL(url())
+  next.searchParams.set(name, value)
+  go(next.href, true)
+}
+
+/** Every currency's sum. */
+function sum(all: Money[][]): Money[] {
+  const totals = new Map<string, number>()
+  for (const each of all.flat()) {
+    totals.set(each.currency, (totals.get(each.currency) ?? 0) + each.amount)
+  }
+  return [...totals]
+    .map(([currency, amount]) => ({ currency, amount }))
+    .sort((a, b) => b.amount - a.amount)
+}
+
+/** Whether a row's links came by different kinds of place: a split its name does not show. */
+const mixed = (row: Row) =>
+  new Set(row.links.map(link => link.channel ?? "")).size > 1
+
 const opens = (row: Row) =>
-  row.links.some(link => parts(link, row.origin).length > 0)
+  mixed(row) || row.links.some(link => parts(link, row.origin).length > 0)
 
 /** People the server left out: it sends only the links that brought the most. */
 const unlisted = (row: Row) =>
@@ -83,7 +113,11 @@ const unlisted = (row: Row) =>
 const most = (report: Attribution) =>
   Math.max(...report.rows.map(each => each.people[0] ?? 0))
 
-function Link(props: { link: AttributionLink; under: string }) {
+function Link(props: {
+  link: AttributionLink
+  under: string
+  channels: boolean
+}) {
   const said = () => parts(props.link, props.under)
   const channel = () =>
     props.link.channel === props.under ? "" : props.link.channel
@@ -104,11 +138,39 @@ function Link(props: { link: AttributionLink; under: string }) {
           </span>
         )}
       </For>
+      {/* Links that say the same and came by different kinds of place. */}
+      <Show when={props.channels && channel()}>
+        <span class="tag">{channel()}</span>
+      </Show>
     </Show>
   )
 }
 
-function Numbers(props: { people: number[]; revenue: Money[]; most: number }) {
+/** A column the rows can be ranked by, the most first. */
+function Sorter(props: { by: string; sort: string; children: JSX.Element }) {
+  return (
+    <th
+      class="n"
+      aria-sort={props.sort === props.by ? "descending" : undefined}
+    >
+      <button
+        type="button"
+        class="sorter"
+        aria-pressed={props.sort === props.by ? "true" : "false"}
+        onClick={() => choose("sort", props.by)}
+      >
+        {props.children}
+      </button>
+    </th>
+  )
+}
+
+function Numbers(props: {
+  people: number[]
+  paying: number
+  revenue: Money[]
+  most: number
+}) {
   return (
     <>
       <For each={props.people}>
@@ -126,13 +188,15 @@ function Numbers(props: { people: number[]; revenue: Money[]; most: number }) {
       <td class="n">
         {percent(props.people.at(-1) ?? 0, props.people[0] ?? 0)}
       </td>
+      <td class="n">{exact(props.paying)}</td>
       <td class="n strong">{moneys(props.revenue)}</td>
     </>
   )
 }
 
 export function AttributionPage(props: { config: Config }) {
-  const [by, setBy] = createSignal<string>("channel")
+  const by = () => url().searchParams.get("by") || "channel"
+  const sort = () => url().searchParams.get("sort") ?? ""
   const [chosen, setChosen] = createSignal("")
   const [opened, setOpened] = createSignal<string[]>([])
   function toggle(origin: string) {
@@ -144,12 +208,12 @@ export function AttributionPage(props: { config: Config }) {
   }
   function split(value: string) {
     setOpened([])
-    setBy(value)
+    choose("by", value)
   }
   const id = () => chosen() || props.config.funnels[0]?.id || ""
   const data = createMemo(() =>
     get<Attribution>(
-      `/api/attribution?by=${by()}&funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
+      `/api/attribution?by=${encodeURIComponent(by())}&sort=${encodeURIComponent(sort())}&funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
     ),
   )
   return (
@@ -204,49 +268,76 @@ export function AttributionPage(props: { config: Config }) {
                         {BREAKDOWNS.find(each => each[0] === report().by)?.[1]}
                       </th>
                       <For each={report().steps}>
-                        {step => <th class="n">{step}</th>}
+                        {(step, i) => (
+                          <Show
+                            when={i() === 0}
+                            fallback={<th class="n">{step}</th>}
+                          >
+                            <Sorter by="people" sort={report().sort}>
+                              {step}
+                            </Sorter>
+                          </Show>
+                        )}
                       </For>
                       <th class="n">Start to end</th>
-                      <th class="n">Paid so far</th>
+                      <Sorter by="paying" sort={report().sort}>
+                        Paying
+                      </Sorter>
+                      <Sorter by="revenue" sort={report().sort}>
+                        Revenue
+                      </Sorter>
                     </tr>
                   </thead>
                   <tbody>
                     <For each={report().rows}>
                       {row => {
                         const open = () =>
-                          opens(row) && opened().includes(row.origin)
+                          opens(row) && opened().includes(key(row))
                         const name = () => (
                           <Show
                             when={row.origin}
                             fallback={
                               <span class="unknown">
-                                {report().by === "os" ||
-                                report().by === "os_version"
-                                  ? "no app yet"
-                                  : "not known"}
+                                {row.unknown
+                                  ? "Unknown"
+                                  : report().by === "os" ||
+                                      report().by === "os_version"
+                                    ? "no app yet"
+                                    : TOUCHES.has(report().by)
+                                      ? "none"
+                                      : "not known"}
                               </span>
                             }
                           >
                             {origin(report().by, row.origin)}
                           </Show>
                         )
+                        const named = () => (
+                          <>
+                            {name()}
+                            <Show when={row.channel}>
+                              <span class="tag">{row.channel}</span>
+                            </Show>
+                          </>
+                        )
                         return (
                           <>
                             <tr>
                               <th scope="row">
-                                <Show when={opens(row)} fallback={name()}>
+                                <Show when={opens(row)} fallback={named()}>
                                   <button
                                     type="button"
                                     class="opener"
                                     aria-expanded={open() ? "true" : "false"}
-                                    onClick={() => toggle(row.origin)}
+                                    onClick={() => toggle(key(row))}
                                   >
-                                    {name()}
+                                    {named()}
                                   </button>
                                 </Show>
                               </th>
                               <Numbers
                                 people={row.people}
+                                paying={row.paying}
                                 revenue={row.revenue}
                                 most={most(report())}
                               />
@@ -256,10 +347,15 @@ export function AttributionPage(props: { config: Config }) {
                                 {link => (
                                   <tr class="came-by">
                                     <th scope="row">
-                                      <Link link={link} under={row.origin} />
+                                      <Link
+                                        link={link}
+                                        under={row.origin}
+                                        channels={mixed(row)}
+                                      />
                                     </th>
                                     <Numbers
                                       people={link.people}
+                                      paying={link.paying}
                                       revenue={link.revenue}
                                       most={most(report())}
                                     />
@@ -268,7 +364,7 @@ export function AttributionPage(props: { config: Config }) {
                               </For>
                               <Show when={unlisted(row) > 0}>
                                 <tr class="came-by">
-                                  <td colspan={report().steps.length + 3}>
+                                  <td colspan={report().steps.length + 4}>
                                     {exact(unlisted(row))} more by other links
                                   </td>
                                 </tr>
@@ -279,12 +375,51 @@ export function AttributionPage(props: { config: Config }) {
                       }}
                     </For>
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <th scope="row">All</th>
+                      <For each={report().steps}>
+                        {(_, i) => (
+                          <td class="n">
+                            {exact(
+                              report().rows.reduce(
+                                (all, row) => all + (row.people[i()] ?? 0),
+                                0,
+                              ),
+                            )}
+                          </td>
+                        )}
+                      </For>
+                      <td class="n">
+                        {percent(
+                          report().rows.reduce(
+                            (all, row) => all + (row.people.at(-1) ?? 0),
+                            0,
+                          ),
+                          report().rows.reduce(
+                            (all, row) => all + (row.people[0] ?? 0),
+                            0,
+                          ),
+                        )}
+                      </td>
+                      <td class="n">
+                        {exact(
+                          report().rows.reduce((all, row) => all + row.paying, 0),
+                        )}
+                      </td>
+                      <td class="n strong">
+                        {moneys(sum(report().rows.map(row => row.revenue)))}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
               <p class="hint">
                 A person counts for the first visit we know of, even one before
-                these days. “Paid so far” is everything they have paid to date,
-                refunds taken off. Search engines don’t pass on what was
+                these days. Paying and Revenue are who paid in these days and
+                what they paid, refunds taken off, whenever they first came;
+                Unknown is people with no first visit on record, so the total is
+                the overview’s revenue. Search engines don’t pass on what was
                 searched for.
               </p>
             </section>
