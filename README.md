@@ -40,6 +40,7 @@ duckfunnel owner --data /var/lib/duckfunnel
 ```
 
 - Listens on `127.0.0.1:8790` (`--listen` to override); put a TLS reverse proxy in front.
+- `duckfunnel name` (or **Settings**) names the project after your product: the dashboard, the consent page and agents' MCP connection then call it `<name> Analytics`, such as Fieldnotes Analytics, at once.
 - `duckfunnel owner` prints the dashboard sign-in key; re-running rotates it and revokes existing sessions, passkeys, tokens, and unused invites.
 - `--trust-proxy` reads caller IPs from `X-Forwarded-For` for rate limits and reviewer filtering.
 - Every admin command (`name`, `owner`, `invite`, `sign-in`, `client`, `token`, `config`) works while `serve` is running.

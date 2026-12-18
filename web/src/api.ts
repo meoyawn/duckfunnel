@@ -3,6 +3,8 @@ export type Role = "owner" | "admin" | "viewer"
 export type Project = {
   id: string
   name: string
+  /** What the dashboard is called, such as Listenbox Analytics. */
+  title: string
   /** Where its logo is. */
   logo: string | null
   role: Role
@@ -265,6 +267,8 @@ export type AuthorizationRequest = {
   program: string
   host: string
   project: string
+  /** What the program asks to read, such as Listenbox Analytics. */
+  title: string
 }
 
 async function call<T>(

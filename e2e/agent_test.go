@@ -193,6 +193,30 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 	expect(t, "a revoked token", got.status, http.StatusUnauthorized)
 }
 
+// An installation goes by the product it measures, as the project is called now, so agents title it after it.
+func TestNamedAfterTheProject(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	owner := s.owner()
+	client, tokens := owner.connect()
+	for _, named := range []struct{ project, title, slug string }{
+		{"Fieldnotes", "Fieldnotes Analytics", "fieldnotes-analytics"},
+		{"Corner Shop", "Corner Shop Analytics", "corner-shop-analytics"},
+	} {
+		renamed := owner.do(owner.jar, http.MethodPut, "/api/project", nil, object{"name": named.project})
+		expect(t, "rename", renamed.status, http.StatusOK)
+		info := s.agent(tokens.Access).InitializeResult().ServerInfo
+		expect(t, "the title agents show", info.Title, named.title)
+		expect(t, "the name agents know it by", info.Name, named.slug)
+		resource := parse[struct {
+			Name string `json:"resource_name"`
+		}](t, s.do(nil, http.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil, nil).body)
+		expect(t, "the resource's name", resource.Name, named.title)
+		asked := parse[struct{ Title string }](t, owner.get("/api/oauth/request?"+authorize(client).Encode()).body)
+		expect(t, "what the consent page asks about", asked.Title, named.title)
+	}
+}
+
 // A code is good once, for the program that asked, with its proof; and only goes where the program said.
 func TestOAuthRefuses(t *testing.T) {
 	t.Parallel()

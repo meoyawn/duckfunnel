@@ -1,4 +1,4 @@
-import { createMemo } from "solid-js"
+import { createEffect, createMemo } from "solid-js"
 import { type AuthorizationRequest, get, post } from "../api.ts"
 import { url } from "../router.ts"
 import { Act, Mark, Report } from "../ui.tsx"
@@ -21,7 +21,10 @@ export function AuthorizePage() {
       <Report data={request}>
         {read => (
           <>
-            <h1>Let {read().program} read your reports?</h1>
+            <Titled title={read().title} />
+            <h1>
+              Let {read().program} read {read().title}?
+            </h1>
             <p>
               It will see the reports and the events of {read().project}, as you
               can. It cannot change anything.
@@ -41,4 +44,15 @@ export function AuthorizePage() {
       </Report>
     </main>
   )
+}
+
+/** Names the tab after what the program asks to read. */
+function Titled(props: { title: string }) {
+  createEffect(
+    () => props.title,
+    title => {
+      document.title = title
+    },
+  )
+  return null
 }

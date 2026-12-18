@@ -25,9 +25,11 @@ const (
 )
 
 func (s *Server) routeOAuth(mux *http.ServeMux) {
-	resource := auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
-		Resource: s.resource(), AuthorizationServers: []string{s.issuer()}, ScopesSupported: []string{scopeRead},
-		BearerMethodsSupported: []string{"header"}, ResourceName: "duckfunnel",
+	resource := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+			Resource: s.resource(), AuthorizationServers: []string{s.issuer()}, ScopesSupported: []string{scopeRead},
+			BearerMethodsSupported: []string{"header"}, ResourceName: s.title(r.Context()),
+		}).ServeHTTP(w, r)
 	})
 	mux.Handle(resourcePath, resource)
 	mux.Handle(resourcePath+mcpPath, resource)
@@ -168,6 +170,8 @@ type authorizationAnswer struct {
 	Program string `json:"program"`
 	Host    string `json:"host"`
 	Project string `json:"project"`
+	// Title is what the program asks to read, such as Listenbox Analytics.
+	Title string `json:"title"`
 }
 
 func (s *Server) readAuthorization(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -179,7 +183,10 @@ func (s *Server) readAuthorization(_ http.ResponseWriter, r *http.Request) (any,
 	if err != nil {
 		return nil, err
 	}
-	answer := authorizationAnswer{Program: asked.client.Name, Host: asked.redirect, Project: membership.Project.Name}
+	answer := authorizationAnswer{
+		Program: asked.client.Name, Host: asked.redirect, Project: membership.Project.Name,
+		Title: analytics(membership.Project.Name),
+	}
 	if parsed, err := url.Parse(asked.redirect); err == nil && parsed.Host != "" {
 		answer.Host = parsed.Host
 	}

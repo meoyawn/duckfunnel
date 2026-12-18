@@ -107,9 +107,9 @@ function Shell(props: {
   const page = () => route()[0] ?? ""
   const inAccount = () => page() === "account"
   createEffect(
-    () => [props.project?.name, props.project?.logo] as const,
-    ([name, logo]) => {
-      document.title = name ? `${name} · duckfunnel` : "duckfunnel"
+    () => [props.project?.title, props.project?.logo] as const,
+    ([title, logo]) => {
+      document.title = title ?? "duckfunnel"
       document
         .querySelector('link[rel="icon"]')
         ?.setAttribute("href", logo ?? "/icon.svg")

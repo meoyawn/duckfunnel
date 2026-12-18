@@ -88,13 +88,15 @@ func (s *Server) member(r *http.Request, needed domain.Role) (*control.User, *co
 type projectAnswer struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Title is what the dashboard is called, such as Listenbox Analytics.
+	Title string `json:"title"`
 	// Logo is where its logo is, null when it has none.
 	Logo *string `json:"logo"`
 	Role string  `json:"role"`
 }
 
 func newProjectAnswer(project control.Project, role domain.Role) projectAnswer {
-	answer := projectAnswer{ID: project.ID, Name: project.Name, Role: role.String()}
+	answer := projectAnswer{ID: project.ID, Name: project.Name, Title: analytics(project.Name), Role: role.String()}
 	if project.Logo != "" {
 		answer.Logo = new("/api/logo?v=" + project.Logo)
 	}

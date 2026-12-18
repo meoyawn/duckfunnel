@@ -51,14 +51,8 @@ Both tables leave out people hidden from reports, such as the team. Join on pers
 There are no email addresses, account IDs or device IDs here.`
 
 func (s *Server) routeMCP(mux *http.ServeMux) {
-	server := mcp.NewServer(&mcp.Implementation{Name: "duckfunnel", Title: "duckfunnel", Version: "1"},
-		&mcp.ServerOptions{Instructions: instructions, Capabilities: &mcp.ServerCapabilities{
-			// The tools never change while it runs. Said otherwise, as the SDK does when this is left out, agents
-			// hold a stream open to hear of it, and that keeps the server from stopping.
-			Tools: &mcp.ToolCapabilities{ListChanged: false},
-		}})
-	s.addTools(server)
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+	held := &agents{make: s.newAgentServer}
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return held.named(s.title(r.Context())) },
 		&mcp.StreamableHTTPOptions{
 			Stateless: true, JSONResponse: true, Logger: s.log,
 			// The proxy in front connects over localhost; every request carries a token anyway.
@@ -68,6 +62,18 @@ func (s *Server) routeMCP(mux *http.ServeMux) {
 		ResourceMetadataURL: s.issuer() + resourcePath + mcpPath,
 	})
 	mux.Handle(mcpPath, guard(handler))
+}
+
+// newAgentServer is the MCP server agents connect to, named so they show the product, not duckfunnel.
+func (s *Server) newAgentServer(title string) *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: slug(title), Title: title, Version: "1"},
+		&mcp.ServerOptions{Instructions: instructions, Capabilities: &mcp.ServerCapabilities{
+			// The tools never change while it runs. Said otherwise, as the SDK does when this is left out, agents
+			// hold a stream open to hear of it, and that keeps the server from stopping.
+			Tools: &mcp.ToolCapabilities{ListChanged: false},
+		}})
+	s.addTools(server)
+	return server
 }
 
 func (s *Server) bearer(ctx context.Context, secret string, r *http.Request) (*auth.TokenInfo, error) {
