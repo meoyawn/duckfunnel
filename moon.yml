@@ -18,13 +18,28 @@ fileGroups:
     - api/openapi.yaml
 tasks:
   codegen:
-    description: Generate the server's wire types from api/openapi.yaml with oasmith.
+    description: >-
+      Generate the server's and the SDKs' wire types from api/openapi.yaml with oasmith. The SDKs' are
+      committed, since a program takes an SDK straight from this repository; the server's are not.
     inputs: ['@group(api)']
-    outputs: [internal/openapi/**/*]
+    outputs: [internal/openapi/**/*, sdk/go/internal/openapi/**/*, sdk/browser/src/gen/**/*]
     script: |-
       set -euo pipefail
-      rm -rf internal/openapi
+      rm -rf internal/openapi sdk/go/internal/openapi sdk/browser/src/gen
       oasmith --openapi api/openapi.yaml --mode types --lang go --out internal/openapi
+      oasmith --openapi api/openapi.yaml --mode types --lang go --out sdk/go/internal/openapi
+      oasmith --openapi api/openapi.yaml --mode types --lang typescript --out sdk/browser/src/gen
+    options:
+      cache: true
+  sdk-check:
+    description: Vet the Go SDK, typecheck the browser SDK, and see that their committed wire types are the contract's.
+    deps: [~:codegen, ~:web-install]
+    inputs: ['@group(api)', 'sdk/**/*']
+    script: |-
+      set -euo pipefail
+      git diff --exit-code -- sdk/go/internal/openapi sdk/browser/src/gen
+      (cd sdk/go && go vet ./...)
+      cd web && aube exec tsc --noEmit -p ../sdk/browser/tsconfig.json
     options:
       cache: true
   web-install:
@@ -77,7 +92,7 @@ tasks:
       version="${VERSION:-dev}"
       go build -trimpath -ldflags="-s -w -X main.version=${version#v}" -o .cache/duckfunnel ./cmd/duckfunnel
   check:
-    deps: [~:lint, ~:web-check, ~:e2e]
+    deps: [~:lint, ~:web-check, ~:sdk-check, ~:e2e]
     inputs: []
     options:
       runInCI: false

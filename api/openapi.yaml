@@ -19,11 +19,13 @@ info:
 
 
     A page on any origin may call these, as an app in a browser does: the
-    credentials go in `Authorization`, never in a cookie.
+    credentials go in `Authorization`, or a public client's in `?key=`, never
+    in a cookie.
 servers:
   - url: https://analytics.example.com
 security:
   - client: []
+  - key: []
 paths:
   /v1/in:
     post:
@@ -92,6 +94,15 @@ components:
       type: http
       scheme: basic
       description: A client's ID as the user name, its secret as the password.
+    key:
+      type: apiKey
+      in: query
+      name: key
+      description: >-
+        A public client's ID and secret as `ID:SECRET`, for a page that sends
+        with `navigator.sendBeacon` or `fetch` with `keepalive` as it closes:
+        those send only what needs no preflight, so no `Authorization`. A server
+        client's secret is refused here, since URLs are logged along the way.
   responses:
     Refused:
       description: Nothing was changed, and why.

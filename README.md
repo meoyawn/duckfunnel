@@ -60,11 +60,24 @@ curl https://analytics.example.com/v1/in --user "$CLIENT_ID:$CLIENT_SECRET" --js
 }'
 ```
 
-Generate a typed client from [api/openapi.yaml](api/openapi.yaml) (for example with [oasmith](https://github.com/responsibleapi/oasmith)):
+Or use an SDK, which never fails its program: it drops what it can't send, retries 429, 5xx and lost connections with the same event IDs, and splits a batch duckfunnel refuses so one bad event goes alone.
 
-```sh
-oasmith --openapi api/openapi.yaml --mode client --lang typescript --out src/gen/analytics
-```
+- **Go**, for a backend with a `server` client: `go get github.com/meoyawn/duckfunnel/sdk/go`. `Client.Send` keeps trying until it knows, for a program with an outbox of its own; a `Queue` sends in the background and never blocks. Events may carry the time they happened, so history imports with its own times.
+
+  ```go
+  client := duckfunnel.New(origin, id, secret, duckfunnel.Options{})
+  result, err := client.Send(ctx, duckfunnel.Event{ID: "signed_up:" + userID, Name: "signed_up", Account: userID, Install: visitorID})
+  ```
+
+- **Browser**, for pages with a `public` client: add `github:meoyawn/duckfunnel#vX.Y.Z&path:/sdk/browser` (TypeScript source, for bundlers). It sends with `fetch` keepalive or `sendBeacon`, with no preflight, so a page that is closing still sends: a public client's key goes in the URL as `?key=ID:SECRET`, which duckfunnel refuses for a server client. The page keeps its own visitor ID and hands the same one to its server at signup.
+
+  ```ts
+  const counter = duckfunnel({ origin: "https://huh.example.com", client: { id, secret }, install: () => visitorID })
+  counter.page()
+  counter.daily("app_active")
+  ```
+
+Ingest on a host of its own whose name no blocklist has, such as `huh.example.com`: ad blockers drop requests to `analytics.*`. Or generate a typed client from [api/openapi.yaml](api/openapi.yaml), for example with [oasmith](https://github.com/responsibleapi/oasmith).
 
 - **Server vs. public clients** — a `server` client keeps its secret and may send user identities and revenue; a `public` client ships in an app, sends only allowlisted events per install, and is rate-limited.
 - **Identity & privacy** — identify people with `visitor`, `install`, `account`, or `email` (stored only as a keyed hash). Sending two in one event merges them retroactively; two accounts never merge. `POST /v1/forget` deletes a person.

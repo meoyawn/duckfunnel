@@ -1,7 +1,11 @@
 # duckfunnel
 
 - Change the ingest contract in `api/openapi.yaml`, then `moon run :codegen`. Never edit or commit
-  `internal/openapi`, and never write an SDK: consumers generate their own from the same file.
+  `internal/openapi`. The SDKs' wire types (`sdk/go/internal/openapi`, `sdk/browser/src/gen`) are generated
+  too, and committed, since programs take the SDKs straight from this repository.
+- The SDKs never fail their program: they drop what they can't send, retry 429, 5xx and lost connections
+  with the same event IDs, split a batch duckfunnel refuses so one bad event goes alone, and give up when
+  their deadline ends. `sdk/go` is for backends (server clients), `sdk/browser` for pages (public clients).
 - One installation is one project. Ingest must find every known client in memory
   (`internal/server/tenants.go`); whatever changes a client reloads them.
 - Every claim about a person comes from a server client. Treat a public client's secret as published.

@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 )
 
@@ -48,6 +49,30 @@ func TestBrowserApp(t *testing.T) {
 	refused := s.send(credentials{ID: s.phones.ID, Secret: "wrong"}, "/v1/in", object{"events": []object{}})
 	expect(t, "refused", refused.status, http.StatusUnauthorized)
 	expect(t, "the page reads why", refused.header.Get("Access-Control-Allow-Origin"), "*")
+}
+
+// A page that is closing sends with sendBeacon or fetch's keepalive, which carry
+// no Authorization and must need no preflight: a public client's key rides in
+// the URL, and its body is plain text.
+func TestPageSendsAsItCloses(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	beacon := http.Header{"Content-Type": {"text/plain;charset=UTF-8"}, "Origin": {"https://shop.test"}}
+	key := func(from credentials) string { return "/v1/in?key=" + url.QueryEscape(from.ID+":"+from.Secret) }
+
+	sent := s.do(nil, http.MethodPost, key(s.phones), beacon,
+		object{"events": []object{{"id": "beacon-1", "name": "app_opened", "install": "i1"}}})
+	expect(t, "stored from a closing page", sent.status, http.StatusOK)
+	expect(t, "the page reads it", sent.header.Get("Access-Control-Allow-Origin"), "*")
+	expectJSON(t, "accepted from a closing page", parse[object](t, sent.body), `{"accepted":1,"dropped":0,"duplicate":0}`)
+
+	wrong := s.do(nil, http.MethodPost, key(credentials{ID: s.phones.ID, Secret: "wrong"}), beacon,
+		object{"events": []object{{"id": "beacon-2", "name": "app_opened", "install": "i1"}}})
+	expect(t, "a wrong key", wrong.status, http.StatusUnauthorized)
+
+	server := s.do(nil, http.MethodPost, key(s.backend), beacon,
+		object{"events": []object{{"id": "beacon-3", "name": "signed_up", "account": "a1"}}})
+	expect(t, "a server client's secret in a URL", server.status, http.StatusUnauthorized)
 }
 
 // Automated app-store test runs from Apple's 139.178.128.0/17 farm are dropped

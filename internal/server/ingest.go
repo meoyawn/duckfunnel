@@ -55,8 +55,9 @@ func (s *Server) routeIngest(mux *http.ServeMux) {
 }
 
 // crossOrigin lets an app in a browser send from its own page, whatever its
-// origin: a client's ID and secret in Authorization let a request in, never
-// a cookie or anything else a browser adds by itself, so any page may.
+// origin: a client's ID and secret in Authorization or its key in the URL let
+// a request in, never a cookie or anything else a browser adds by itself, so
+// any page may.
 func crossOrigin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -107,12 +108,24 @@ func (s *Server) asClient(next clientHandler) http.HandlerFunc {
 func (s *Server) sender(r *http.Request) (sender, error) {
 	caller, now := s.caller(r), time.Now()
 	id, secret, ok := r.BasicAuth()
+	inURL := false
+	if key := r.URL.Query().Get("key"); !ok && key != "" {
+		// A page leaving can still send with sendBeacon or fetch's keepalive, but
+		// only what needs no preflight: no Authorization, so the key rides here.
+		id, secret, ok = strings.Cut(key, ":")
+		inURL = true
+	}
 	if !ok {
-		return sender{}, refuse(http.StatusUnauthorized, "send the client's ID and secret as HTTP Basic credentials")
+		return sender{}, refuse(http.StatusUnauthorized,
+			"send the client's ID and secret as HTTP Basic credentials, or a public client's as ?key=ID:SECRET")
 	}
 	client, err := s.authenticate(r.Context(), caller, id, secret)
 	if err != nil {
 		return sender{}, err
+	}
+	if inURL && client.Kind != domain.ClientPublic() {
+		// A URL is logged and kept along the way; only a published secret may be in one.
+		return sender{}, refuse(http.StatusUnauthorized, "a server client's secret goes in Authorization, never in a URL")
 	}
 	if client.Kind == domain.ClientPublic() && (!s.limits.allow("public "+caller, publicPerSecond, publicBurst) ||
 		!s.limits.allow("client "+client.ID, publicTotalPerSecond, publicTotalBurst)) {
