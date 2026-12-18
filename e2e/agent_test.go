@@ -193,55 +193,6 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 	expect(t, "a revoked token", got.status, http.StatusUnauthorized)
 }
 
-// An agent may connect at another origin, which it names the connection after; people still sign in at the base.
-func TestAgentConnectsAtAnotherOrigin(t *testing.T) {
-	t.Parallel()
-	const agents = "http://agents.localhost:8790"
-	s := newServer(t, "--mcp-origin", agents)
-	owner := s.owner()
-	at := func(more http.Header) http.Header {
-		header := http.Header{"Host": {"agents.localhost:8790"}}
-		maps.Copy(header, more)
-		return header
-	}
-	type protected struct {
-		Resource string   `json:"resource"`
-		Servers  []string `json:"authorization_servers"`
-	}
-
-	got := s.do(nil, http.MethodPost, "/mcp", at(nil), object{})
-	expect(t, "without a token", got.status, http.StatusUnauthorized)
-	expect(t, "where to get one", strings.Contains(got.header.Get("WWW-Authenticate"),
-		`resource_metadata="`+agents+`/.well-known/oauth-protected-resource/mcp"`), true)
-	there := parse[protected](t, s.do(nil, http.MethodGet, "/.well-known/oauth-protected-resource/mcp", at(nil), nil).body)
-	expectJSON(t, "the resource there", there, `{"resource":"`+agents+`/mcp","authorization_servers":["`+base+`"]}`)
-	here := parse[protected](t, s.do(nil, http.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil, nil).body)
-	expectJSON(t, "the resource at the base", here, `{"resource":"`+base+`/mcp","authorization_servers":["`+base+`"]}`)
-
-	client, _ := owner.connect()
-	values := authorize(client)
-	values.Set("resource", agents+"/mcp")
-	approved := owner.post("/api/oauth/approve", object{"query": values.Encode(), "allow": true})
-	expect(t, "approving it for the other origin", approved.status, http.StatusOK)
-	back, err := url.Parse(parse[struct{ URL string }](t, approved.body).URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expect(t, "issuer", back.Query().Get("iss"), base)
-	token := s.form("/oauth/token", url.Values{
-		"grant_type": {"authorization_code"}, "code": {back.Query().Get("code")}, "client_id": {client},
-		"redirect_uri": {callback}, "code_verifier": {verifier},
-	})
-	expect(t, "token", token.status, http.StatusOK)
-	got = s.do(nil, http.MethodPost, "/mcp", at(http.Header{
-		"Authorization": {"Bearer " + parse[issued](t, token.body).Access},
-		"Accept":        {"application/json, text/event-stream"}, "Content-Type": {"application/json"},
-	}), object{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": object{
-		"protocolVersion": "2025-06-18", "capabilities": object{}, "clientInfo": object{"name": "e2e", "version": "1"},
-	}})
-	expect(t, "the MCP there", got.status, http.StatusOK)
-}
-
 // A code is good once, for the program that asked, with its proof; and only goes where the program said.
 func TestOAuthRefuses(t *testing.T) {
 	t.Parallel()

@@ -56,13 +56,11 @@ type server struct {
 	data    string
 	address string
 	process *exec.Cmd
-	// more are serve's flags past the ones every server has.
-	more []string
 }
 
-func newServer(t *testing.T, more ...string) *server {
+func newServer(t *testing.T) *server {
 	t.Helper()
-	s := &server{t: t, data: t.TempDir(), more: more}
+	s := &server{t: t, data: t.TempDir()}
 	s.start()
 	t.Cleanup(func() { s.stop(syscall.SIGTERM) })
 	return s
@@ -70,10 +68,8 @@ func newServer(t *testing.T, more ...string) *server {
 
 func (s *server) start() {
 	s.t.Helper()
-	s.process = exec.CommandContext(context.Background(), binary, append([]string{
-		"serve", "--data", s.data,
-		"--base", base, "--listen", "127.0.0.1:0", "--trust-proxy",
-	}, s.more...)...)
+	s.process = exec.CommandContext(context.Background(), binary, "serve", "--data", s.data, "--base", base,
+		"--listen", "127.0.0.1:0", "--trust-proxy")
 	logs, err := s.process.StderrPipe()
 	if err != nil {
 		s.t.Fatal(err)
@@ -183,10 +179,6 @@ func (s *server) do(jar http.CookieJar, method, path string, header http.Header,
 		s.t.Fatal(err)
 	}
 	maps.Copy(request.Header, header)
-	// As a proxy in front passes on the host the caller asked for.
-	if host := header.Get("Host"); host != "" {
-		request.Host = host
-	}
 	client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}

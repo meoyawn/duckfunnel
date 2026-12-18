@@ -39,9 +39,6 @@ type Options struct {
 	Data string
 	// Base is the public origin, such as https://analytics.example.com.
 	Base *url.URL
-	// MCPOrigins are more public origins that serve the MCP alone, such as https://agents.example.com: an agent
-	// may name its connection after the host. Base stays their authorization server, so people sign in there.
-	MCPOrigins []*url.URL
 	// TrustProxy takes a caller's address from the last X-Forwarded-For entry.
 	TrustProxy bool
 	// Assets is the dashboard.

@@ -8,8 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
-	"strings"
 
 	"github.com/meoyawn/duckfunnel/internal/control"
 	"github.com/meoyawn/duckfunnel/internal/domain"
@@ -27,11 +25,9 @@ const (
 )
 
 func (s *Server) routeOAuth(mux *http.ServeMux) {
-	resource := s.byOrigin(func(origin string) http.Handler {
-		return auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
-			Resource: origin + mcpPath, AuthorizationServers: []string{s.issuer()}, ScopesSupported: []string{scopeRead},
-			BearerMethodsSupported: []string{"header"}, ResourceName: "duckfunnel",
-		})
+	resource := auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+		Resource: s.resource(), AuthorizationServers: []string{s.issuer()}, ScopesSupported: []string{scopeRead},
+		BearerMethodsSupported: []string{"header"}, ResourceName: "duckfunnel",
 	})
 	mux.Handle(resourcePath, resource)
 	mux.Handle(resourcePath+mcpPath, resource)
@@ -47,34 +43,8 @@ func (s *Server) routeOAuth(mux *http.ServeMux) {
 	mux.Handle("POST /api/oauth/approve", protect.Handler(s.handle(s.approve)))
 }
 
-func (s *Server) issuer() string { return origin(s.options.Base) }
-
-func origin(public *url.URL) string { return public.Scheme + "://" + public.Host }
-
-// byOrigin answers each public origin the MCP is served at with its own handler, and anything else as Base.
-func (s *Server) byOrigin(handler func(origin string) http.Handler) http.Handler {
-	fallback, hosts := handler(s.issuer()), map[string]http.Handler{}
-	for _, public := range s.options.MCPOrigins {
-		hosts[strings.ToLower(public.Host)] = handler(origin(public))
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if found, ok := hosts[strings.ToLower(r.Host)]; ok {
-			found.ServeHTTP(w, r)
-			return
-		}
-		fallback.ServeHTTP(w, r)
-	})
-}
-
-// served says whether an authorization's resource is this server: its origin or the MCP at any of its origins.
-func (s *Server) served(resource string) bool {
-	if resource == s.issuer() || resource == s.issuer()+mcpPath {
-		return true
-	}
-	return slices.ContainsFunc(s.options.MCPOrigins, func(public *url.URL) bool {
-		return resource == origin(public)+mcpPath
-	})
-}
+func (s *Server) issuer() string   { return s.options.Base.Scheme + "://" + s.options.Base.Host }
+func (s *Server) resource() string { return s.issuer() + mcpPath }
 
 // serverMetadata leaves out the key set this server doesn't have: go-sdk sends
 // an empty jwks_uri, which programs that read it as a URL refuse.
@@ -185,7 +155,7 @@ func (s *Server) authorization(r *http.Request, query url.Values) (*authorizatio
 	if query.Get("code_challenge_method") != "S256" || len(asked.challenge) != challengeLength {
 		return nil, refuse(http.StatusBadRequest, "code_challenge must be an S256 one")
 	}
-	if resource := query.Get("resource"); resource != "" && !s.served(resource) {
+	if resource := query.Get("resource"); resource != "" && resource != s.resource() && resource != s.issuer() {
 		return nil, refuse(http.StatusBadRequest, "resource %q is not this server's", cut(resource, maxPath))
 	}
 	if len(asked.state) > maxState {
