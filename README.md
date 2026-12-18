@@ -42,6 +42,7 @@ duckfunnel owner --data /var/lib/duckfunnel
 - Listens on `127.0.0.1:8790` (`--listen` to override); put a TLS reverse proxy in front.
 - `duckfunnel owner` prints the dashboard sign-in key; re-running rotates it and revokes existing sessions, passkeys, tokens, and unused invites.
 - `--trust-proxy` reads caller IPs from `X-Forwarded-For` for rate limits and reviewer filtering.
+- `--mcp-origin https://agents.example.com` (repeatable) also serves `/mcp` at another origin, since an agent may name its connection after the MCP URL's host. Its OAuth metadata names that origin's `/mcp` as the resource and `--base` as the authorization server, so people still sign in at `--base`. Proxy only `/mcp` and `/.well-known/oauth-protected-resource` there.
 - Every admin command (`name`, `owner`, `invite`, `sign-in`, `client`, `token`, `config`) works while `serve` is running.
 - Nightly and on `SIGUSR1`, writes `control.backup.sqlite` and `backups/events.duckdb` — copy those files, not the live databases.
 

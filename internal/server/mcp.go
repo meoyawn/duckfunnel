@@ -64,10 +64,11 @@ func (s *Server) routeMCP(mux *http.ServeMux) {
 			// The proxy in front connects over localhost; every request carries a token anyway.
 			DisableLocalhostProtection: true,
 		})
-	guard := auth.RequireBearerToken(s.bearer, &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: s.issuer() + resourcePath + mcpPath,
-	})
-	mux.Handle(mcpPath, guard(handler))
+	mux.Handle(mcpPath, s.byOrigin(func(origin string) http.Handler {
+		return auth.RequireBearerToken(s.bearer, &auth.RequireBearerTokenOptions{
+			ResourceMetadataURL: origin + resourcePath + mcpPath,
+		})(handler)
+	}))
 }
 
 func (s *Server) bearer(ctx context.Context, secret string, r *http.Request) (*auth.TokenInfo, error) {

@@ -70,6 +70,7 @@ var errUsage = errors.New("usage")
 // flags are every command's, each of which reads its own few.
 type flags struct {
 	data, base, listen, name, role, label, kind, events string
+	mcpOrigins                                          []string
 	trustProxy                                          bool
 }
 
@@ -90,6 +91,11 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	set.StringVar(&given.data, "data", "", "directory everything is kept in")
 	set.StringVar(&given.base, "base", "", "public origin, such as https://analytics.example.com")
 	set.StringVar(&given.listen, "listen", "127.0.0.1:8790", "address to listen on")
+	set.Func("mcp-origin", "another public origin that serves the MCP alone, such as https://agents.example.com; "+
+		"repeat it for more", func(text string) error {
+		given.mcpOrigins = append(given.mcpOrigins, text)
+		return nil
+	})
 	set.BoolVar(&given.trustProxy, "trust-proxy", false, "take callers' addresses from X-Forwarded-For")
 	set.StringVar(&given.name, "name", "", "name")
 	set.StringVar(&given.role, "role", domain.RoleOwner().String(), "owner, admin or viewer")
@@ -122,8 +128,9 @@ func query(ctx context.Context, args []string, input io.Reader, output io.Writer
 
 func parseBase(text string) (*url.URL, error) {
 	base, err := url.Parse(text)
-	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
-		return nil, fmt.Errorf("base %q must be an origin, such as https://analytics.example.com", text)
+	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") ||
+		strings.Trim(base.Path, "/") != "" || base.RawQuery != "" || base.Fragment != "" {
+		return nil, fmt.Errorf("%q must be an origin, such as https://analytics.example.com", text)
 	}
 	return base, nil
 }
@@ -138,8 +145,16 @@ func serve(ctx context.Context, given flags) error {
 		return fmt.Errorf("find this program: %w", err)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	var mcpOrigins []*url.URL
+	for _, text := range given.mcpOrigins {
+		public, err := parseBase(text)
+		if err != nil {
+			return err
+		}
+		mcpOrigins = append(mcpOrigins, public)
+	}
 	running, err := server.New(ctx, server.Options{
-		Data: given.data, Base: base, TrustProxy: given.trustProxy, Assets: web.Dashboard(),
+		Data: given.data, Base: base, MCPOrigins: mcpOrigins, TrustProxy: given.trustProxy, Assets: web.Dashboard(),
 		Outbound: server.NewOutbound(), Log: log, Executable: executable,
 	})
 	if err != nil {
