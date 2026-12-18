@@ -28,7 +28,7 @@ import (
 
 const usage = `duckfunnel is product analytics in one binary.
 
-  duckfunnel serve    --data DIR --base URL [--listen ADDR] [--trust-proxy] [--mcp-origin URL]...
+  duckfunnel serve    --data DIR --base URL [--listen ADDR] [--trust-proxy]
   duckfunnel name     --data DIR --name NAME
   duckfunnel owner    --data DIR
   duckfunnel invite   --data DIR --base URL [--role owner] [--label TEXT]
