@@ -14,6 +14,8 @@ const (
 	maxLabel         = 60
 	maxWindowDays    = 365
 	maxConfigEvents  = 50
+	maxHiddenEmails  = 100
+	maxEmail         = 254
 	defaultWindow    = 30
 	defaultVisitName = "page_viewed"
 )
@@ -45,6 +47,22 @@ type Config struct {
 	// ActiveEvents make a person active, in DAU, WAU and MAU.
 	ActiveEvents []string `json:"activeEvents"`
 	Funnels      []Funnel `json:"funnels"`
+	// HiddenEmails keep the project's own people out of the reports from the moment they sign up: an address, or
+	// every address at a domain written as @domain. An address is only compared as it arrives, never kept.
+	HiddenEmails []string `json:"hiddenEmails,omitempty"`
+}
+
+// Hides says whether people with an address stay out of the reports.
+func (c Config) Hides(email string) bool {
+	address := strings.ToLower(strings.TrimSpace(email))
+	at := strings.LastIndex(address, "@")
+	if at < 0 {
+		return false
+	}
+	return slices.ContainsFunc(c.HiddenEmails, func(rule string) bool {
+		rule = strings.ToLower(strings.TrimSpace(rule))
+		return rule == address || rule == address[at:]
+	})
 }
 
 // DefaultConfig is what a new project starts with.
@@ -86,6 +104,9 @@ func (c Config) Validate() error {
 	if err := validEvents("activeEvents", c.ActiveEvents, maxConfigEvents); err != nil {
 		return err
 	}
+	if err := validHiddenEmails(c.HiddenEmails); err != nil {
+		return err
+	}
 	if len(c.Funnels) > maxFunnels {
 		return fmt.Errorf("funnels: %d is more than %d", len(c.Funnels), maxFunnels)
 	}
@@ -97,6 +118,19 @@ func (c Config) Validate() error {
 		seen[funnel.ID] = true
 		if err := funnel.Validate(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validHiddenEmails(rules []string) error {
+	if len(rules) > maxHiddenEmails {
+		return fmt.Errorf("hiddenEmails: %d is more than %d", len(rules), maxHiddenEmails)
+	}
+	for _, rule := range rules {
+		at := strings.LastIndex(rule, "@")
+		if at < 0 || at == len(rule)-1 || len(rule) > maxEmail || strings.ContainsAny(rule, " \t\r\n") {
+			return fmt.Errorf("hiddenEmails: %q is neither an address nor an @domain", rule)
 		}
 	}
 	return nil

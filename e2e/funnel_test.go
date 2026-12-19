@@ -522,6 +522,56 @@ func TestHiddenPeople(t *testing.T) {
 	expect(t, "their own page", len(s.person("a1").Events), 1)
 }
 
+// The project's own addresses keep their people out of the reports from the moment they sign up, with every browser
+// they turn out to have used, while a customer at the same shop's domain stays in.
+func TestHiddenEmails(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	settings := parse[object](t, []byte(config))
+	settings["hiddenEmails"] = []string{"nope"}
+	got := s.owner.do(s.owner.jar, http.MethodPut, "/api/config", nil, settings)
+	expect(t, "a rule that is no address", got.status, http.StatusBadRequest)
+	settings["hiddenEmails"] = []string{"boss@shop.test", "@team.test"}
+	got = s.owner.do(s.owner.jar, http.MethodPut, "/api/config", nil, settings)
+	expect(t, "the team's addresses", got.status, http.StatusOK)
+
+	s.events(s.web,
+		visit("v-ann", "2026-11-02T10:00:00Z", "https://shop.test/", ""),
+		visit("v-boss", "2026-11-02T10:00:00Z", "https://shop.test/", ""),
+		visit("v-cat", "2026-11-02T10:00:00Z", "https://shop.test/", ""),
+		visit("v-ann-phone", "2026-11-04T10:00:00Z", "https://shop.test/", ""),
+	)
+	s.events(s.backend,
+		object{
+			"name": "signed_up", "visitor": "v-ann", "account": "ann", "email": " Ann@Team.TEST ",
+			"time": "2026-11-02T10:05:00Z",
+		},
+		object{
+			"name": "signed_up", "visitor": "v-boss", "account": "boss", "email": "boss@shop.test",
+			"time": "2026-11-02T10:05:00Z",
+		},
+		object{
+			"name": "signed_up", "visitor": "v-cat", "account": "cat", "email": "cat@shop.test",
+			"time": "2026-11-02T10:05:00Z",
+		},
+		object{"name": "paid", "account": "ann", "amount": 1900, "currency": "usd", "time": "2026-11-03T10:00:00Z"},
+		// Ann signs in on a phone whose visit counted before anyone knew it was hers.
+		object{"name": "signed_in", "account": "ann", "visitor": "v-ann-phone", "time": "2026-11-04T10:05:00Z"},
+		object{"name": "signed_up", "account": "dee", "time": "2026-11-05T10:00:00Z"},
+	)
+	// A browser hidden by hand keeps its person hidden when it signs in to an account.
+	s.events(s.web, visit("v-dee", "2026-11-06T10:00:00Z", "https://shop.test/", ""))
+	got = s.owner.post("/api/people/"+s.person("v-dee").ID+"/hide", object{"hidden": true})
+	expect(t, "hide a browser", got.status, http.StatusOK)
+	s.events(s.backend, object{"name": "signed_in", "account": "dee", "visitor": "v-dee", "time": "2026-11-06T10:05:00Z"})
+
+	var everyone []int
+	for _, step := range read[funnel](s.owner, "/api/funnel?"+november).Steps {
+		everyone = append(everyone, step.Everyone)
+	}
+	expectJSON(t, "only the customer", everyone, "[1,0,1,0]")
+}
+
 // An accepted event survives the process being killed.
 func TestAcceptedEventsSurviveAKill(t *testing.T) {
 	t.Parallel()

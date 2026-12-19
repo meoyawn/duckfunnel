@@ -544,6 +544,20 @@ function Meaning(props: { config: Config }) {
             opening the app.
           </span>
         </label>
+        <label class="field">
+          Keep out of the reports
+          <input
+            type="text"
+            value={(draft().hiddenEmails ?? []).join(", ")}
+            onChange={event =>
+              change({ hiddenEmails: words(event.currentTarget.value) })
+            }
+          />
+          <span class="hint">
+            Your own addresses, or @yourdomain.com: whoever signs up with one is
+            hidden, with every browser they sign in on.
+          </span>
+        </label>
       </section>
       <For each={draft().funnels.map((_, i) => i)}>
         {index => (

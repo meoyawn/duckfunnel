@@ -171,6 +171,12 @@ func (s *Server) takeEvents(w http.ResponseWriter, r *http.Request, from sender)
 	if len(body.Events) == 0 || len(body.Events) > limit {
 		return refuse(http.StatusBadRequest, "events: send 1 to %d, not %d", limit, len(body.Events))
 	}
+	if slices.ContainsFunc(body.Events, func(sent openapi.NewEvent) bool { return given(sent.Email) != "" }) {
+		// Which addresses are hidden is the project's config as it is now, not as it was at start.
+		if from.project, err = s.control.Project(r.Context()); err != nil {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	var answer openapi.Stored
 	events := make([]warehouse.Event, 0, len(body.Events))
@@ -225,7 +231,7 @@ func (f sender) event(sent openapi.NewEvent, now time.Time) (*warehouse.Event, e
 		AppVersion: cut(given(sent.AppVersion), maxVersion), Amount: sent.Amount, Currency: given(sent.Currency),
 	}
 	if email := given(sent.Email); email != "" {
-		event.Email = f.project.HashEmail(email)
+		event.Email, event.Hide = f.project.HashEmail(email), f.project.Config.Hides(email)
 	}
 	if address := given(sent.Url); address != "" {
 		page, err := wholeURL(address)

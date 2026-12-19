@@ -254,6 +254,7 @@ export type Config = {
   visitEvents: string[]
   activeEvents: string[]
   funnels: Funnel[]
+  hiddenEmails?: string[]
 }
 
 export type Team = {

@@ -31,6 +31,8 @@ type Event struct {
 	Account string
 	// Email is a keyed hash, never an address.
 	Email string
+	// Hide takes the person it is about out of the reports, for good: the project's own people.
+	Hide bool
 
 	Path string
 	// Touch says how a page was reached; a page without one was reached from the same site.

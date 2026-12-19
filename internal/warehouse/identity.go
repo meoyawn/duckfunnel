@@ -19,6 +19,7 @@ type person struct {
 	touch     Touch
 	landing   string
 	country   string
+	hidden    bool
 	added     bool
 	changed   bool
 }
@@ -74,7 +75,7 @@ func loadDirectory(ctx context.Context, tx *sql.Tx, events []Event) (*directory,
 		SELECT a.kind, a."value", p.id::VARCHAR, coalesce(p.account, ''), p.first_seen, p.touched,
 		  coalesce(p.channel, ''), coalesce(p.referrer, ''), coalesce(p.utm_source, ''), coalesce(p.utm_medium, ''),
 		  coalesce(p.utm_campaign, ''), coalesce(p.utm_term, ''), coalesce(p.utm_content, ''),
-		  coalesce(p.landing, ''), coalesce(p.country, '')
+		  coalesce(p.landing, ''), coalesce(p.country, ''), p.hidden
 		FROM aliases AS a
 		JOIN (VALUES `+marks(len(wanted), aliasColumns)+`) AS v(kind, "value") ON a.kind = v.kind AND a."value" = v."value"
 		JOIN people AS p ON p.id = a.person`, args...)
@@ -99,7 +100,8 @@ func (d *directory) scan(rows *sql.Rows) error {
 	found := &person{}
 	if err := rows.Scan(&kind, &value, &id, &found.account, &found.firstSeen, &touched,
 		&found.touch.Channel, &found.touch.Referrer, &found.touch.Source, &found.touch.Medium,
-		&found.touch.Campaign, &found.touch.Term, &found.touch.Content, &found.landing, &found.country); err != nil {
+		&found.touch.Campaign, &found.touch.Term, &found.touch.Content, &found.landing, &found.country,
+		&found.hidden); err != nil {
 		return fmt.Errorf("scan person: %w", err)
 	}
 	aliasKind, err := domain.NewAliasKindFromValue(kind)
@@ -142,6 +144,9 @@ func (d *directory) resolve(event Event) uuid.UUID {
 		}
 	}
 	target.observe(event)
+	if event.Hide && !target.hidden {
+		target.hidden, target.changed = true, true
+	}
 	return target.id
 }
 
@@ -189,6 +194,8 @@ func (d *directory) merge(from, into *person) {
 	if into.country == "" {
 		into.country = from.country
 	}
+	// Someone hidden from the reports stays hidden with everything they turn out to be.
+	into.hidden = into.hidden || from.hidden
 	into.changed = true
 	for alias, id := range d.aliases {
 		if id == from.id {
@@ -260,12 +267,14 @@ func (p *person) save(ctx context.Context, tx *sql.Tx) error {
 		null(p.account), p.firstSeen.UTC(), nullTime(p.touched),
 		null(p.touch.Channel), null(p.touch.Referrer), null(p.touch.Source), null(p.touch.Medium),
 		null(p.touch.Campaign), null(p.touch.Term), null(p.touch.Content), null(p.landing), null(p.country),
+		p.hidden,
 	}
 	query := `UPDATE people SET account = ?, first_seen = ?, touched = ?, channel = ?, referrer = ?, utm_source = ?,
-		utm_medium = ?, utm_campaign = ?, utm_term = ?, utm_content = ?, landing = ?, country = ? WHERE id = ?`
+		utm_medium = ?, utm_campaign = ?, utm_term = ?, utm_content = ?, landing = ?, country = ?, hidden = ?
+		WHERE id = ?`
 	if p.added {
 		query = `INSERT INTO people (account, first_seen, touched, channel, referrer, utm_source, utm_medium,
-			utm_campaign, utm_term, utm_content, landing, country, id) VALUES ` + marks(1, len(values)+1)
+			utm_campaign, utm_term, utm_content, landing, country, hidden, id) VALUES ` + marks(1, len(values)+1)
 	}
 	if _, err := tx.ExecContext(ctx, query, append(values, p.id.String())...); err != nil {
 		return fmt.Errorf("save person %s: %w", p.id, err)
