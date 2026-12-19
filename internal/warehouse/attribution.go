@@ -18,60 +18,34 @@ type AttributionRow struct {
 	// Unknown is the row of the people no first visit is on record for: whatever brought them, nobody saw it.
 	Unknown bool `json:"unknown,omitempty"`
 	// Channel is the kind of place most of a source's people came from.
-	Channel string            `json:"channel,omitempty"`
+	Channel string `json:"channel,omitempty"`
+	// Small is a row ranked by a rate with too few people at the first step to rank with the rest.
+	Small   bool              `json:"small,omitempty"`
 	People  []int64           `json:"people"`
 	Paying  int64             `json:"paying"`
 	Revenue []Money           `json:"revenue"`
 	Links   []AttributionLink `json:"links"`
 }
 
+func (r *AttributionRow) measured() measured { return measured{r.People, r.Paying, r.Revenue} }
+
 // AttributionLink is one way people first came: the site the link was on, and the labels it carried.
 type AttributionLink struct {
 	Touch
 
+	Small   bool    `json:"small,omitempty"`
 	People  []int64 `json:"people"`
 	Paying  int64   `json:"paying"`
 	Revenue []Money `json:"revenue"`
 }
+
+func (l *AttributionLink) measured() measured { return measured{l.People, l.Paying, l.Revenue} }
 
 // linkColumns are what tells one link from another, in the order fields lists them.
 const linkColumns = "channel, referrer, source, medium, campaign, term, content"
 
 func (t *Touch) fields() []any {
 	return []any{&t.Channel, &t.Referrer, &t.Source, &t.Medium, &t.Campaign, &t.Term, &t.Content}
-}
-
-// AttributionSort is what attribution ranks its origins, and the links of each, by: the most first.
-type AttributionSort struct{ value string }
-
-const (
-	sortPeople  = "people"
-	sortPaying  = "paying"
-	sortRevenue = "revenue"
-)
-
-// NewAttributionSortFromValue parses a submitted sort; none is revenue when the range has any, else people.
-func NewAttributionSortFromValue(value string) (AttributionSort, error) {
-	switch value {
-	case "", sortPeople, sortPaying, sortRevenue:
-		return AttributionSort{value}, nil
-	default:
-		return AttributionSort{}, fmt.Errorf("sort %q is not one of people, paying, revenue", value)
-	}
-}
-
-func (s AttributionSort) String() string { return s.value }
-
-// or is the sort asked for, else revenue when some row has any, else people.
-func (s AttributionSort) or(rows []AttributionRow) AttributionSort {
-	switch {
-	case s.value != "":
-		return s
-	case slices.ContainsFunc(rows, func(each AttributionRow) bool { return len(each.Revenue) > 0 }):
-		return AttributionSort{sortRevenue}
-	default:
-		return AttributionSort{sortPeople}
-	}
 }
 
 // origin tells rows apart: people no first visit is on record for are a row of their own.
@@ -128,8 +102,8 @@ func newAttributionQuery(funnel domain.Funnel, by Breakdown, r Range) attributio
 // Paying and revenue are the range's: whoever paid in it, entered or not, with what they paid in it, refunds taken
 // off. So the rows' revenue adds up to the range's.
 func (w *Warehouse) Attribution(
-	ctx context.Context, funnel domain.Funnel, by Breakdown, sort AttributionSort, r Range,
-) ([]AttributionRow, AttributionSort, error) {
+	ctx context.Context, funnel domain.Funnel, by Breakdown, sort Order, r Range,
+) ([]AttributionRow, Order, error) {
 	q := newAttributionQuery(funnel, by, r)
 	// Whoever paid comes first, so a long tail of origins never pushes their money out.
 	found, err := collect(ctx, w.db, q.with+`
@@ -158,7 +132,7 @@ func (w *Warehouse) Attribution(
 	if err := w.addRevenue(ctx, q, at); err != nil {
 		return nil, sort, err
 	}
-	sort = sort.or(found)
+	sort = sort.or(slices.ContainsFunc(found, func(each AttributionRow) bool { return len(each.Revenue) > 0 }))
 	rank(found, sort)
 	return found, sort, nil
 }
@@ -262,68 +236,28 @@ func (w *Warehouse) addRevenue(ctx context.Context, q attributionQuery, into map
 	return nil
 }
 
-// ranking compares rows, or links, by what is asked, then by people, then by revenue. Money in another currency than
-// the one most was paid in counts only to break ties.
-type ranking struct {
-	by   string
-	main string
-}
-
-func newRanking(rows []AttributionRow, by AttributionSort) ranking {
-	totals := map[string]int64{}
-	for _, row := range rows {
-		for _, money := range row.Revenue {
-			totals[money.Currency] += money.Amount
+// rank puts the most first and the unknown last, and marks what a rate ranks too few people of.
+func rank(rows []AttributionRow, order Order) {
+	all := make([]measured, len(rows))
+	for i := range rows {
+		all[i] = rows[i].measured()
+	}
+	r := newRanking(order, all)
+	for i := range rows {
+		row := &rows[i]
+		row.Small = r.small(row.measured())
+		for j := range row.Links {
+			row.Links[j].Small = r.small(row.Links[j].measured())
 		}
 	}
-	most := ranking{by: by.value}
-	for currency, amount := range totals {
-		if most.main == "" || amount > totals[most.main] || (amount == totals[most.main] && currency < most.main) {
-			most.main = currency
-		}
-	}
-	return most
-}
-
-func (r ranking) amount(revenue []Money) int64 {
-	for _, money := range revenue {
-		if money.Currency == r.main {
-			return money.Amount
-		}
-	}
-	return 0
-}
-
-// compare is below zero when a comes first.
-func (r ranking) compare(aPeople, bPeople []int64, aPaying, bPaying int64, aRevenue, bRevenue []Money) int {
-	people, revenue := cmp.Compare(bPeople[0], aPeople[0]), cmp.Compare(r.amount(bRevenue), r.amount(aRevenue))
-	switch r.by {
-	case sortPaying:
-		return cmp.Or(cmp.Compare(bPaying, aPaying), revenue, people)
-	case sortRevenue:
-		return cmp.Or(revenue, people)
-	default:
-		return cmp.Or(people, revenue)
-	}
-}
-
-// rank puts the most first, and the unknown last.
-func rank(rows []AttributionRow, by AttributionSort) {
-	r := newRanking(rows, by)
 	slices.SortStableFunc(rows, func(a, b AttributionRow) int {
-		if a.Unknown != b.Unknown {
-			if a.Unknown {
-				return 1
-			}
-			return -1
-		}
-		return cmp.Or(r.compare(a.People, b.People, a.Paying, b.Paying, a.Revenue, b.Revenue),
+		return cmp.Or(later(a.Unknown, b.Unknown), r.compare(a.measured(), b.measured()),
 			strings.Compare(a.Origin, b.Origin))
 	})
 	for i := range rows {
 		// The database gave the links by people, then by what they say, which breaks the remaining ties.
 		slices.SortStableFunc(rows[i].Links, func(a, b AttributionLink) int {
-			return r.compare(a.People, b.People, a.Paying, b.Paying, a.Revenue, b.Revenue)
+			return r.compare(a.measured(), b.measured())
 		})
 	}
 }

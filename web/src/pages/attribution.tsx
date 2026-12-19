@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import {
   type Attribution,
@@ -8,24 +7,32 @@ import {
   type Money,
 } from "../api.ts"
 import {
+  asked,
+  byRate,
+  choose,
+  Fewer,
+  Heads,
+  Least,
+  Numbers,
+  numbers,
+} from "../conversion.tsx"
+import {
   browserName,
   combinedSystemName,
   deviceName,
   exact,
-  moneys,
-  percent,
   systemName,
 } from "../format.ts"
 import { RangePicker, rangeQuery } from "../range.tsx"
-import { go, url } from "../router.ts"
+import { url } from "../router.ts"
 import { Empty, Report } from "../ui.tsx"
 
 const BREAKDOWNS = [
   ["channel", "Channel"],
   ["source", "Source"],
+  ["landing_page", "Landing page"],
   ["campaign", "Campaign"],
   ["referrer", "Referring site"],
-  ["landing", "First page"],
   ["country", "Country"],
   ["os", "App's system"],
   ["os_version", "App's OS version"],
@@ -34,9 +41,16 @@ const BREAKDOWNS = [
 ] as const
 
 /** Breakdowns by the first visit, which some people have none of on record. */
-const TOUCHES = new Set(["channel", "source", "campaign", "referrer", "landing"])
+const TOUCHES = new Set([
+  "channel",
+  "source",
+  "campaign",
+  "referrer",
+  "landing_page",
+])
 
 const HEADINGS: Record<string, string> = {
+  landing_page: "The first page people came to",
   os: "Where people first had the app",
   os_version: "Which OS release people first had the app on",
   browser: "Which browser people first came in",
@@ -77,13 +91,6 @@ type Row = Attribution["rows"][number]
 /** Tells rows apart: the unknown one has no origin, like the row of people who came by none. */
 const key = (row: Row) => (row.unknown ? "\u0000unknown" : row.origin)
 
-/** The address with one of its own settings changed; the address keeps them across reloads. */
-function choose(name: string, value: string) {
-  const next = new URL(url())
-  next.searchParams.set(name, value)
-  go(next.href, true)
-}
-
 /** Every currency's sum. */
 function sum(all: Money[][]): Money[] {
   const totals = new Map<string, number>()
@@ -112,6 +119,10 @@ const unlisted = (row: Row) =>
 /** The most people any row starts with: the bars' full width. */
 const most = (report: Attribution) =>
   Math.max(...report.rows.map(each => each.people[0] ?? 0))
+
+/** Whether a row is the first of those too small to rank by a rate. */
+const firstSmall = (report: Attribution, i: number) =>
+  report.rows[i]?.small === true && report.rows[i - 1]?.small !== true
 
 function Link(props: {
   link: AttributionLink
@@ -146,57 +157,24 @@ function Link(props: {
   )
 }
 
-/** A column the rows can be ranked by, the most first. */
-function Sorter(props: { by: string; sort: string; children: JSX.Element }) {
+/** The rows added up: they split everyone, so they do. */
+function All(props: { report: Attribution }) {
+  const total = (pick: (row: Row) => number) =>
+    props.report.rows.reduce((all, row) => all + pick(row), 0)
   return (
-    <th
-      class="n"
-      aria-sort={props.sort === props.by ? "descending" : undefined}
-    >
-      <button
-        type="button"
-        class="sorter"
-        aria-pressed={props.sort === props.by ? "true" : "false"}
-        onClick={() => choose("sort", props.by)}
-      >
-        {props.children}
-      </button>
-    </th>
-  )
-}
-
-function Numbers(props: {
-  people: number[]
-  paying: number
-  revenue: Money[]
-  most: number
-}) {
-  return (
-    <>
-      <For each={props.people}>
-        {(people, i) => (
-          <td class="n">
-            <Show when={i() === 0} fallback={exact(people)}>
-              <span class="meter">
-                <i style={{ width: `${(people / props.most) * 100}%` }} />
-              </span>
-              {exact(people)}
-            </Show>
-          </td>
-        )}
-      </For>
-      <td class="n">
-        {percent(props.people.at(-1) ?? 0, props.people[0] ?? 0)}
-      </td>
-      <td class="n">{exact(props.paying)}</td>
-      <td class="n strong">{moneys(props.revenue)}</td>
-    </>
+    <tr>
+      <th scope="row">All</th>
+      <Numbers
+        people={props.report.steps.map((_, i) => total(row => row.people[i] ?? 0))}
+        paying={total(row => row.paying)}
+        revenue={sum(props.report.rows.map(row => row.revenue))}
+      />
+    </tr>
   )
 }
 
 export function AttributionPage(props: { config: Config }) {
   const by = () => url().searchParams.get("by") || "channel"
-  const sort = () => url().searchParams.get("sort") ?? ""
   const [chosen, setChosen] = createSignal("")
   const [opened, setOpened] = createSignal<string[]>([])
   function toggle(origin: string) {
@@ -213,7 +191,7 @@ export function AttributionPage(props: { config: Config }) {
   const id = () => chosen() || props.config.funnels[0]?.id || ""
   const data = createMemo(() =>
     get<Attribution>(
-      `/api/attribution?by=${encodeURIComponent(by())}&sort=${encodeURIComponent(sort())}&funnel=${encodeURIComponent(id())}&${rangeQuery()}`,
+      `/api/attribution?by=${encodeURIComponent(by())}&funnel=${encodeURIComponent(id())}&${asked()}&${rangeQuery()}`,
     ),
   )
   return (
@@ -257,9 +235,14 @@ export function AttributionPage(props: { config: Config }) {
             }
           >
             <section class="panel">
-              <h2>
-                {HEADINGS[report().by] ?? "Where people first came from"}
-              </h2>
+              <div class="section-head">
+                <h2>
+                  {HEADINGS[report().by] ?? "Where people first came from"}
+                </h2>
+                <Show when={byRate(report().sort)}>
+                  <Least value={report().minVisitors} />
+                </Show>
+              </div>
               <div class="scroll">
                 <table class="attribution">
                   <thead>
@@ -267,30 +250,12 @@ export function AttributionPage(props: { config: Config }) {
                       <th>
                         {BREAKDOWNS.find(each => each[0] === report().by)?.[1]}
                       </th>
-                      <For each={report().steps}>
-                        {(step, i) => (
-                          <Show
-                            when={i() === 0}
-                            fallback={<th class="n">{step}</th>}
-                          >
-                            <Sorter by="people" sort={report().sort}>
-                              {step}
-                            </Sorter>
-                          </Show>
-                        )}
-                      </For>
-                      <th class="n">Start to end</th>
-                      <Sorter by="paying" sort={report().sort}>
-                        Paying
-                      </Sorter>
-                      <Sorter by="revenue" sort={report().sort}>
-                        Revenue
-                      </Sorter>
+                      <Heads steps={report().steps} sort={report().sort} />
                     </tr>
                   </thead>
                   <tbody>
                     <For each={report().rows}>
-                      {row => {
+                      {(row, i) => {
                         const open = () =>
                           opens(row) && opened().includes(key(row))
                         const name = () => (
@@ -322,7 +287,13 @@ export function AttributionPage(props: { config: Config }) {
                         )
                         return (
                           <>
-                            <tr>
+                            <Show when={firstSmall(report(), i())}>
+                              <Fewer
+                                least={report().minVisitors}
+                                columns={numbers(report().steps) + 1}
+                              />
+                            </Show>
+                            <tr class={{ small: row.small === true }}>
                               <th scope="row">
                                 <Show when={opens(row)} fallback={named()}>
                                   <button
@@ -345,7 +316,12 @@ export function AttributionPage(props: { config: Config }) {
                             <Show when={open()}>
                               <For each={row.links}>
                                 {link => (
-                                  <tr class="came-by">
+                                  <tr
+                                    class={[
+                                      "came-by",
+                                      { small: link.small === true },
+                                    ]}
+                                  >
                                     <th scope="row">
                                       <Link
                                         link={link}
@@ -364,7 +340,7 @@ export function AttributionPage(props: { config: Config }) {
                               </For>
                               <Show when={unlisted(row) > 0}>
                                 <tr class="came-by">
-                                  <td colspan={report().steps.length + 4}>
+                                  <td colspan={numbers(report().steps) + 1}>
                                     {exact(unlisted(row))} more by other links
                                   </td>
                                 </tr>
@@ -376,41 +352,7 @@ export function AttributionPage(props: { config: Config }) {
                     </For>
                   </tbody>
                   <tfoot>
-                    <tr>
-                      <th scope="row">All</th>
-                      <For each={report().steps}>
-                        {(_, i) => (
-                          <td class="n">
-                            {exact(
-                              report().rows.reduce(
-                                (all, row) => all + (row.people[i()] ?? 0),
-                                0,
-                              ),
-                            )}
-                          </td>
-                        )}
-                      </For>
-                      <td class="n">
-                        {percent(
-                          report().rows.reduce(
-                            (all, row) => all + (row.people.at(-1) ?? 0),
-                            0,
-                          ),
-                          report().rows.reduce(
-                            (all, row) => all + (row.people[0] ?? 0),
-                            0,
-                          ),
-                        )}
-                      </td>
-                      <td class="n">
-                        {exact(
-                          report().rows.reduce((all, row) => all + row.paying, 0),
-                        )}
-                      </td>
-                      <td class="n strong">
-                        {moneys(sum(report().rows.map(row => row.revenue)))}
-                      </td>
-                    </tr>
+                    <All report={report()} />
                   </tfoot>
                 </table>
               </div>
@@ -419,8 +361,8 @@ export function AttributionPage(props: { config: Config }) {
                 these days. Paying and Revenue are who paid in these days and
                 what they paid, refunds taken off, whenever they first came;
                 Unknown is people with no first visit on record, so the total is
-                the overview’s revenue. Search engines don’t pass on what was
-                searched for.
+                the overview’s revenue. Rates are shares of the first step.
+                Search engines don’t pass on what was searched for.
               </p>
             </section>
           </Show>

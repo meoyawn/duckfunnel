@@ -914,6 +914,16 @@ tfoot th {
   padding-left: 18px;
 }
 
+/* Nine columns of numbers: closer together, so they fit beside the names. */
+.attribution .n:not(:last-child) {
+  padding-right: 12px;
+}
+
+.attribution .meter {
+  width: 52px;
+  margin-right: 8px;
+}
+
 /* As wide open as closed, so that opening a row moves no column. */
 .attribution thead th:first-child {
   width: 38%;
@@ -1007,7 +1017,6 @@ tfoot th {
   color: inherit;
   font: inherit;
   text-align: inherit;
-  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1020,7 +1029,27 @@ tfoot th {
 }
 
 .sorter[aria-pressed="true"]::after {
-  content: " ↓";
+  content: "\00a0↓";
+}
+
+/* Ranked by a rate, the rows with too few people to rank with the rest, below them. */
+.small th,
+.small td {
+  color: var(--secondary);
+}
+
+.small .meter {
+  opacity: 0.5;
+}
+
+.fewer td {
+  padding-top: 16px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+input.least {
+  width: 80px;
 }
 
 .sub code {
@@ -1474,4 +1503,10 @@ tfoot th {
 .share {
   display: inline-block;
   min-width: 3.2em;
+}
+
+/* A page's path can be long: it breaks anywhere rather than widening the table. */
+.attribution th.page {
+  font-weight: 450;
+  overflow-wrap: anywhere;
 }

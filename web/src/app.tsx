@@ -17,6 +17,7 @@ import { EventsPage } from "./pages/events.tsx"
 import { FunnelPage } from "./pages/funnel.tsx"
 import { JoinPage } from "./pages/join.tsx"
 import { OverviewPage } from "./pages/overview.tsx"
+import { PagesPage } from "./pages/pages.tsx"
 import { PersonPage } from "./pages/person.tsx"
 import { RetentionPage } from "./pages/retention.tsx"
 import { SettingsPage } from "./pages/settings.tsx"
@@ -29,6 +30,7 @@ const PAGES = [
   ["", "Overview"],
   ["funnel", "Funnel"],
   ["attribution", "Attribution"],
+  ["pages", "Pages"],
   ["active", "Active people"],
   ["retention", "Retention"],
   ["events", "Events and people"],
@@ -243,6 +245,11 @@ function ProjectPage(props: {
       <Match when={props.page === "attribution"}>
         <Report data={config}>
           {read => <AttributionPage config={read()} />}
+        </Report>
+      </Match>
+      <Match when={props.page === "pages"}>
+        <Report data={config}>
+          {read => <PagesPage config={read()} />}
         </Report>
       </Match>
       <Match when={props.page === "active"}>

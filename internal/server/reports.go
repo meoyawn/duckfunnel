@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/meoyawn/duckfunnel/internal/control"
@@ -17,6 +18,8 @@ const (
 	maxWeeks     = 52
 	recentEvents = 100
 	dateLayout   = "2006-01-02"
+	// maxMinVisitors is the most people at the first step a rate may be asked to need.
+	maxMinVisitors = 1_000_000_000
 )
 
 func (s *Server) routeReports(mux *http.ServeMux) {
@@ -24,6 +27,7 @@ func (s *Server) routeReports(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/online", s.handle(s.readOnline))
 	mux.HandleFunc("GET /api/funnel", s.handle(s.readFunnel))
 	mux.HandleFunc("GET /api/attribution", s.handle(s.readAttribution))
+	mux.HandleFunc("GET /api/pages", s.handle(s.readPages))
 	mux.HandleFunc("GET /api/active", s.handle(s.readActive))
 	mux.HandleFunc("GET /api/retention", s.handle(s.readRetention))
 	// Not /api/events: on a host named analytics, ad blockers refuse any path with /event in it.
@@ -190,23 +194,74 @@ func (s *Server) readFunnel(_ http.ResponseWriter, r *http.Request) (any, error)
 	return makeFunnel(r.Context(), open, funnel, asked)
 }
 
+// tableAsk is what a table of a funnel is asked for: which funnel, ranked how, and from how few people at the first
+// step a rate ranks with the rest.
+type tableAsk struct {
+	funnel, sort string
+	minVisitors  int64
+}
+
+func askedTable(query url.Values) (tableAsk, error) {
+	least, err := minVisitors(query.Get("min_visitors"))
+	return tableAsk{query.Get("funnel"), query.Get("sort"), least}, err
+}
+
+// minVisitors is the fewest people at the first step a rate ranks with the rest: 20 unless asked.
+func minVisitors(text string) (int64, error) {
+	if text == "" {
+		return warehouse.DefaultMinVisitors, nil
+	}
+	count, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || count < 0 || count > maxMinVisitors {
+		return 0, refuse(http.StatusBadRequest, "min_visitors %q must be 0 to %d", cut(text, maxName), maxMinVisitors)
+	}
+	return count, nil
+}
+
+// table is the funnel asked for, and the order its rows are ranked in.
+func (a tableAsk) table(project *control.Project) (domain.Funnel, warehouse.Order, error) {
+	funnel, err := project.Config.Funnel(a.funnel)
+	if err != nil {
+		return funnel, warehouse.Order{}, refuse(http.StatusNotFound, "%v", err)
+	}
+	order, err := warehouse.NewOrder(a.sort, a.minVisitors)
+	if err == nil {
+		err = order.Fits(len(funnel.Steps))
+	}
+	if err != nil {
+		return funnel, order, refuse(http.StatusBadRequest, "%v", err)
+	}
+	return funnel, order, nil
+}
+
+func labels(funnel domain.Funnel) []string {
+	all := make([]string, len(funnel.Steps))
+	for i, step := range funnel.Steps {
+		all[i] = step.Label
+	}
+	return all
+}
+
 type attributionReport struct {
 	Funnel string `json:"funnel"`
 	By     string `json:"by"`
 	// Sort is what ranks the rows, and the links in each, the most first: the one asked for, else revenue when the
 	// range has any, else people. The unknown row is always last.
-	Sort  string                     `json:"sort"`
-	Steps []string                   `json:"steps"`
-	Rows  []warehouse.AttributionRow `json:"rows"`
+	Sort string `json:"sort"`
+	// MinVisitors is the fewest people at the first step a rate ranks with the rest: ranked by a rate, rows with
+	// fewer go below them, marked small.
+	MinVisitors int64                      `json:"minVisitors"`
+	Steps       []string                   `json:"steps"`
+	Rows        []warehouse.AttributionRow `json:"rows"`
 }
 
 func makeAttribution(
-	ctx context.Context, project *control.Project, open *warehouse.Warehouse, funnelID, by, sort string,
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, by string, asked tableAsk,
 	r warehouse.Range,
 ) (*attributionReport, error) {
-	funnel, err := project.Config.Funnel(funnelID)
+	funnel, order, err := asked.table(project)
 	if err != nil {
-		return nil, refuse(http.StatusNotFound, "%v", err)
+		return nil, err
 	}
 	breakdown, err := warehouse.NewBreakdownFromValue(by)
 	if err != nil {
@@ -215,19 +270,14 @@ func makeAttribution(
 	if by == "" {
 		breakdown = warehouse.BreakdownChannel()
 	}
-	ranking, err := warehouse.NewAttributionSortFromValue(sort)
-	if err != nil {
-		return nil, refuse(http.StatusBadRequest, "%v", err)
-	}
-	rows, ranked, err := open.Attribution(ctx, funnel, breakdown, ranking, r)
+	rows, order, err := open.Attribution(ctx, funnel, breakdown, order, r)
 	if err != nil {
 		return nil, err
 	}
-	answer := &attributionReport{Funnel: funnel.ID, By: breakdown.String(), Sort: ranked.String(), Rows: rows}
-	for _, step := range funnel.Steps {
-		answer.Steps = append(answer.Steps, step.Label)
-	}
-	return answer, nil
+	return &attributionReport{
+		Funnel: funnel.ID, By: breakdown.String(), Sort: order.String(), MinVisitors: order.MinVisitors(),
+		Steps: labels(funnel), Rows: rows,
+	}, nil
 }
 
 func (s *Server) readAttribution(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -235,13 +285,56 @@ func (s *Server) readAttribution(_ http.ResponseWriter, r *http.Request) (any, e
 	if err != nil {
 		return nil, err
 	}
-	asked, err := requestRange(r)
+	days, err := requestRange(r)
 	if err != nil {
 		return nil, err
 	}
-	query := r.URL.Query()
-	return makeAttribution(
-		r.Context(), &membership.Project, open, query.Get("funnel"), query.Get("by"), query.Get("sort"), asked)
+	asked, err := askedTable(r.URL.Query())
+	if err != nil {
+		return nil, err
+	}
+	return makeAttribution(r.Context(), &membership.Project, open, r.URL.Query().Get("by"), asked, days)
+}
+
+// pagesReport is every page people viewed before going on through the funnel, not only the first: the rows overlap.
+type pagesReport struct {
+	Funnel      string              `json:"funnel"`
+	Sort        string              `json:"sort"`
+	MinVisitors int64               `json:"minVisitors"`
+	Steps       []string            `json:"steps"`
+	Rows        []warehouse.PageRow `json:"rows"`
+}
+
+func makePages(
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, asked tableAsk, r warehouse.Range,
+) (*pagesReport, error) {
+	funnel, order, err := asked.table(project)
+	if err != nil {
+		return nil, err
+	}
+	rows, order, err := open.Pages(ctx, funnel, order, r)
+	if err != nil {
+		return nil, err
+	}
+	return &pagesReport{
+		Funnel: funnel.ID, Sort: order.String(), MinVisitors: order.MinVisitors(), Steps: labels(funnel), Rows: rows,
+	}, nil
+}
+
+func (s *Server) readPages(_ http.ResponseWriter, r *http.Request) (any, error) {
+	membership, open, err := s.viewing(r)
+	if err != nil {
+		return nil, err
+	}
+	days, err := requestRange(r)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := askedTable(r.URL.Query())
+	if err != nil {
+		return nil, err
+	}
+	return makePages(r.Context(), &membership.Project, open, asked, days)
 }
 
 type activeReport struct {

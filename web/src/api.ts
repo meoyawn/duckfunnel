@@ -122,28 +122,42 @@ export type Overview = {
   funnel: FunnelReport | null
 }
 
-export type Attribution = {
+/** A table of a funnel: its steps, and how its rows are ranked. */
+type Ranked = {
   funnel: string
-  by: string
-  /** What ranks the rows and their links, the most first: people, paying or revenue. */
+  /**
+   * What ranks the rows, the most first: people (at the first step), stepN, rateN (the first step's share that
+   * reached step N), paying or revenue.
+   */
   sort: string
+  /** Ranked by a rate, rows with fewer people at the first step go below the rest, marked small. */
+  minVisitors: number
   steps: string[]
-  rows: {
+}
+
+/** What a row counts: the people at each step, who paid and what. */
+type Counted = {
+  /** Ranked by a rate, too few people at the first step to rank with the rest. */
+  small?: boolean
+  people: number[]
+  paying: number
+  revenue: Money[]
+}
+
+export type Attribution = Ranked & {
+  by: string
+  rows: (Counted & {
     origin: string
     /** The people with no first visit on record: always the last row. */
     unknown?: boolean
     /** The kind of place most of a source's people came from. */
     channel?: string
-    people: number[]
-    /** Who paid in the range, and what they paid in it. */
-    paying: number
-    revenue: Money[]
     links: AttributionLink[]
-  }[]
+  })[]
 }
 
 /** One way people first came: the site a link was on, and the labels it carried. */
-export type AttributionLink = {
+export type AttributionLink = Counted & {
   channel?: string
   referrer?: string
   source?: string
@@ -151,9 +165,11 @@ export type AttributionLink = {
   campaign?: string
   term?: string
   content?: string
-  people: number[]
-  paying: number
-  revenue: Money[]
+}
+
+/** Every page people viewed and then went on through the funnel from; a person counts on each, so rows overlap. */
+export type Pages = Ranked & {
+  rows: (Counted & { path: string })[]
 }
 
 export type ReleaseCohort = {

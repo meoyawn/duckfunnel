@@ -491,7 +491,7 @@ const (
 	bySource    = "source"
 	byCampaign  = "campaign"
 	byReferrer  = "referrer"
-	byLanding   = "landing"
+	byLanding   = "landing_page"
 	byCountry   = "country"
 	byOS        = "os"
 	byOSVersion = "os_version"
@@ -508,7 +508,7 @@ func NewBreakdownFromValue(value string) (Breakdown, error) {
 		return Breakdown{value}, nil
 	default:
 		return Breakdown{}, fmt.Errorf(
-			"breakdown %q is not one of channel, source, campaign, referrer, landing, country, os, os_version, "+
+			"breakdown %q is not one of channel, source, landing_page, campaign, referrer, country, os, os_version, "+
 				"browser, device", value)
 	}
 }
@@ -616,25 +616,36 @@ func (w *Warehouse) Funnel(ctx context.Context, funnel domain.Funnel, r Range) (
 // funnelSteps is one CTE per step: who reached it, when and with which event, starting with their first entry in the
 // range. Of events at the same moment the lowest ID reaches the step, so an event that is in two steps reaches both.
 func funnelSteps(funnel domain.Funnel, r Range) (string, []any) {
+	return stepsFrom(funnel, r, false)
+}
+
+// stepsFrom is funnelSteps, or with pages, the funnel once for each page of the first step a person viewed, entered
+// the first time they viewed it in the range: each CTE then has the page too.
+func stepsFrom(funnel domain.Funnel, r Range, pages bool) (string, []any) {
+	page, viewed, pageOf, carried := "", "", "", ""
+	if pages {
+		page, viewed, pageOf, carried = "e.path AS page, ", " AND e.path IS NOT NULL", ", e.path", "s.page, "
+	}
 	var ctes []string
 	var args []any
 	for i, step := range funnel.Steps {
 		condition, conditionArgs := stepCondition(step)
 		if i == 0 {
 			ctes = append(ctes, `s0 AS MATERIALIZED (
-				SELECT e.person, min(e."time") AS entered, min(e."time") AS reached, min(e."time") AS prior,
+				SELECT e.person, `+page+`min(e."time") AS entered, min(e."time") AS reached, min(e."time") AS prior,
 				  arg_min(e.id, (e."time", e.id)) AS reached_id, arg_min(e.id, (e."time", e.id)) AS prior_id
-				FROM activity AS e WHERE `+condition+` AND e."time" >= ? AND e."time" < ? GROUP BY e.person)`)
+				FROM activity AS e WHERE `+condition+viewed+` AND e."time" >= ? AND e."time" < ?
+				GROUP BY e.person`+pageOf+`)`)
 			args = append(args, conditionArgs...)
 			args = append(args, r.From, r.end())
 			continue
 		}
 		ctes = append(ctes, fmt.Sprintf(`s%d AS MATERIALIZED (
-			SELECT s.person, s.entered, min(e."time") AS reached, s.reached AS prior,
+			SELECT s.person, %[4]ss.entered, min(e."time") AS reached, s.reached AS prior,
 			  arg_min(e.id, (e."time", e.id)) AS reached_id, s.reached_id AS prior_id
-			FROM s%d AS s JOIN activity AS e ON e.person = s.person
-			WHERE %s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
-			GROUP BY s.person, s.entered, s.reached, s.reached_id)`, i, i-1, condition))
+			FROM s%[2]d AS s JOIN activity AS e ON e.person = s.person
+			WHERE %[3]s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
+			GROUP BY s.person, %[4]ss.entered, s.reached, s.reached_id)`, i, i-1, condition, carried))
 		args = append(args, conditionArgs...)
 		args = append(args, funnel.WindowDays)
 	}
