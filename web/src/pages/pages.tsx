@@ -3,6 +3,7 @@ import { type Config, get, type Pages } from "../api.ts"
 import {
   asked,
   byRate,
+  Columns,
   Fewer,
   Heads,
   Least,
@@ -63,6 +64,7 @@ export function PagesPage(props: { config: Config }) {
               </div>
               <div class="scroll">
                 <table class="attribution">
+                  <Columns steps={report().steps} />
                   <thead>
                     <tr>
                       <th>Page</th>

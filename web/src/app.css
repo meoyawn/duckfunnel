@@ -919,14 +919,26 @@ tfoot th {
   padding-right: 12px;
 }
 
-.attribution .meter {
-  width: 52px;
-  margin-right: 8px;
+/* The bar at the start of its column and the count at the end, so that every row's bar starts at one edge. */
+.attribution .metered {
+  display: flex;
+  align-items: center;
+  column-gap: 8px;
+}
+
+/* Narrower in a narrow table rather than above its count. */
+.attribution .metered .meter {
+  flex: 0 1 64px;
+  min-width: 24px;
+  margin-right: 0;
+}
+
+.attribution .metered > span:last-child {
+  margin-left: auto;
 }
 
 /* As wide open as closed, so that opening a row moves no column. */
 .attribution thead th:first-child {
-  width: 38%;
   min-width: 190px;
   padding-left: 18px;
 }

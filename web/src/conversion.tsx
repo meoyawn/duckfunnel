@@ -22,6 +22,27 @@ export function rated(steps: string[]) {
 export const numbers = (steps: string[]) =>
   steps.length + rated(steps).length + 2
 
+/** The share of the table the column of names takes, in percent; the numbers split the rest evenly. */
+const NAMES = 34
+
+/**
+ * The table's columns: the names, then the numbers in even columns, the first step's twice as wide for its bar, so
+ * the numbers line up on an even grid whatever their headings say.
+ */
+export function Columns(props: { steps: string[] }) {
+  const share = () => (100 - NAMES) / (numbers(props.steps) + 1)
+  return (
+    <colgroup>
+      <col style={{ width: `${NAMES}%` }} />
+      <col style={{ width: `${2 * share()}%` }} />
+      <col
+        span={numbers(props.steps) - 1}
+        style={{ width: `${share()}%` }}
+      />
+    </colgroup>
+  )
+}
+
 /** What the column of a step ranks by. */
 const stepSort = (step: number) => (step === 0 ? "people" : `step${step}`)
 
@@ -95,14 +116,19 @@ export function Numbers(props: {
       <For each={props.people}>
         {(people, i) => (
           <td class="n">
-            <Show when={i() === 0 && props.most !== undefined}>
-              <span class="meter">
-                <i
-                  style={{ width: `${(people / (props.most || 1)) * 100}%` }}
-                />
+            <Show
+              when={i() === 0 && props.most !== undefined}
+              fallback={exact(people)}
+            >
+              <span class="metered">
+                <span class="meter">
+                  <i
+                    style={{ width: `${(people / (props.most || 1)) * 100}%` }}
+                  />
+                </span>
+                <span>{exact(people)}</span>
               </span>
             </Show>
-            {exact(people)}
           </td>
         )}
       </For>

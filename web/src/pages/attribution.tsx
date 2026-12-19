@@ -9,6 +9,7 @@ import {
 import {
   asked,
   byRate,
+  Columns,
   choose,
   Fewer,
   Heads,
@@ -245,6 +246,7 @@ export function AttributionPage(props: { config: Config }) {
               </div>
               <div class="scroll">
                 <table class="attribution">
+                  <Columns steps={report().steps} />
                   <thead>
                     <tr>
                       <th>
