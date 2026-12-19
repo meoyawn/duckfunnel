@@ -167,9 +167,20 @@ export type AttributionLink = Counted & {
   content?: string
 }
 
-/** Every page people viewed and then went on through the funnel from; a person counts on each, so rows overlap. */
+/**
+ * Every page people viewed and then went on through the funnel from: a person counts on each, so the people overlap.
+ * Each payer's money goes to the pages they viewed before they first paid, so the revenue adds up.
+ */
 export type Pages = Ranked & {
-  rows: (Counted & { path: string })[]
+  /** Which of those pages get the money: every one an even share (split), or all to the last or the first. */
+  credit: string
+  rows: (Counted & {
+    path: string
+    /** The payers who viewed no page before paying: always the last row. */
+    noPage?: boolean
+  })[]
+  /** Everyone the rows count, each once. */
+  all: Counted
 }
 
 export type ReleaseCohort = {

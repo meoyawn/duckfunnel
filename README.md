@@ -23,6 +23,7 @@ One Go binary, [DuckDB](https://duckdb.org) for events, SQLite for settings and 
 - **Single binary, embedded storage** — DuckDB for analytics events, SQLite for project settings, clients, and team, with nightly and `SIGUSR1` backups.
 - **Cross-client funnels** — follows one person across website, apps, and backend with conversion rates and median time between steps.
 - **Revenue attribution** — breaks down channel, source, campaign, referrer, landing page, country, OS, and device down to who paid in the chosen days and how much, by where each payer first came from, expanding into individual referring links. Ranked by revenue, paying people or people; people with no first visit on record are one Unknown row, so the rows add up to the overview's revenue.
+- **Pages viewed before converting** — every page people viewed, not only the first, with how many went on to each step after it. Each payer's money goes to the pages they viewed before they first paid: split evenly, or whole to the last or the first page; payers who viewed none are one row, so every credit adds up to the overview's revenue.
 - **Active users & retention** — deduplicated DAU/WAU/MAU across surfaces, operating systems, and devices, plus weekly retention cohorts.
 - **Live presence** — in-memory `online now` count and per-surface/device breakdown without polluting the event stream.
 - **No SDK required** — one OpenAPI 3.2 contract ([api/openapi.yaml](api/openapi.yaml), also served at `/openapi.yaml`), with bot and app-store reviewer filtering built in.
@@ -89,7 +90,7 @@ Ingest on a host of its own whose name no blocklist has, such as `huh.example.co
 
 Point any MCP client at `https://analytics.example.com/mcp` to authorize via OAuth in the dashboard, or mint a bearer token for local agents with `duckfunnel token --data /var/lib/duckfunnel --name agent`.
 
-Exposes `project`, `overview`, `funnel`, `attribution`, `active`, `retention`, and read-only DuckDB `query` (executed in an isolated subprocess on a snapshot).
+Exposes `project`, `overview`, `funnel`, `attribution`, `pages`, `active`, `retention`, and read-only DuckDB `query` (executed in an isolated subprocess on a snapshot).
 
 ## Develop
 

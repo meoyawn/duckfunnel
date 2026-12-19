@@ -296,28 +296,39 @@ func (s *Server) readAttribution(_ http.ResponseWriter, r *http.Request) (any, e
 	return makeAttribution(r.Context(), &membership.Project, open, r.URL.Query().Get("by"), asked, days)
 }
 
-// pagesReport is every page people viewed before going on through the funnel, not only the first: the rows overlap.
+// pagesReport is every page people viewed before going on through the funnel, not only the first: the people overlap,
+// while the revenue, credited to the pages each payer viewed before paying, adds up to the range's.
 type pagesReport struct {
-	Funnel      string              `json:"funnel"`
+	Funnel string `json:"funnel"`
+	// Credit is which of the pages a payer viewed before first paying get what they paid: split, last or first.
+	Credit      string              `json:"credit"`
 	Sort        string              `json:"sort"`
 	MinVisitors int64               `json:"minVisitors"`
 	Steps       []string            `json:"steps"`
 	Rows        []warehouse.PageRow `json:"rows"`
+	// All is everyone the rows count, each once.
+	All warehouse.PageRow `json:"all"`
 }
 
 func makePages(
-	ctx context.Context, project *control.Project, open *warehouse.Warehouse, asked tableAsk, r warehouse.Range,
+	ctx context.Context, project *control.Project, open *warehouse.Warehouse, credit string, asked tableAsk,
+	r warehouse.Range,
 ) (*pagesReport, error) {
 	funnel, order, err := asked.table(project)
 	if err != nil {
 		return nil, err
 	}
-	rows, order, err := open.Pages(ctx, funnel, order, r)
+	credited, err := warehouse.NewCredit(credit)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "%v", err)
+	}
+	rows, all, order, err := open.Pages(ctx, funnel, credited, order, r)
 	if err != nil {
 		return nil, err
 	}
 	return &pagesReport{
-		Funnel: funnel.ID, Sort: order.String(), MinVisitors: order.MinVisitors(), Steps: labels(funnel), Rows: rows,
+		Funnel: funnel.ID, Credit: credited.String(), Sort: order.String(), MinVisitors: order.MinVisitors(),
+		Steps: labels(funnel), Rows: rows, All: all,
 	}, nil
 }
 
@@ -334,7 +345,7 @@ func (s *Server) readPages(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return makePages(r.Context(), &membership.Project, open, asked, days)
+	return makePages(r.Context(), &membership.Project, open, r.URL.Query().Get("credit"), asked, days)
 }
 
 type activeReport struct {

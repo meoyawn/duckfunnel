@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -127,8 +128,10 @@ func TestRankByRate(t *testing.T) {
 	}
 }
 
-// A page counts for whoever went on from it, whether or not it was the first they came to, and for nobody who paid
-// before viewing it. A model asking through MCP gets the numbers the dashboard shows.
+// A page counts for whoever went on from it, whether or not it was the first they came to. Each payer's money goes
+// to the pages they viewed before they first paid, whenever that was: split evenly over them to the cent, or all to
+// the last or the first. Payers who viewed none are a row of their own, last, so every credit adds up to the range's
+// revenue. A model asking through MCP gets the numbers the dashboard shows.
 func TestPagesViewedBeforeConverting(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
@@ -139,23 +142,79 @@ func TestPagesViewedBeforeConverting(t *testing.T) {
 		// Nobody who viewed it paid.
 		visit("p2", "2026-11-02T11:01:00Z", "https://shop.test/about", ""),
 		visit("p3", "2026-11-02T12:00:00Z", "https://shop.test/blog/x", ""),
+		// Before the range.
+		visit("p4", "2026-10-20T10:00:00Z", "https://shop.test/blog/y", ""),
+		visit("p4", "2026-11-05T10:00:00Z", "https://shop.test/blog/x", ""),
+		visit("p4", "2026-11-05T10:05:00Z", "https://shop.test/pricing", ""),
+		visit("p5", "2026-10-01T10:00:00Z", "https://shop.test/blog/y", ""),
 	)
 	s.buys("p1", "2026-11-02T10:10")
 	s.signsUp("p2", "2026-11-02T11:10:00Z")
 	s.buys("p3", "2026-11-02T12:10")
+	s.buys("p4", "2026-11-05T10:10")
+	// First paid in October: the renewal and the refund go to the page that brought the sale.
+	s.buys("p5", "2026-10-02T10:00")
+	s.events(s.backend,
+		object{"name": "paid", "account": "a-p5", "amount": 1900, "currency": "usd", "time": "2026-11-10T10:00:00Z"},
+		object{"name": "refunded", "account": "a-p5", "amount": -500, "currency": "usd", "time": "2026-11-12T10:00:00Z"},
+		// Nobody saw a page of this one's.
+		object{"name": "signed_up", "account": "a-p6", "time": "2026-11-20T10:00:00Z"},
+		object{"name": "paid", "account": "a-p6", "amount": 1000, "currency": "usd", "time": "2026-11-20T11:00:00Z"},
+	)
 	// Viewed after paying.
-	s.events(s.web, visit("p3", "2026-11-02T13:00:00Z", "https://shop.test/pricing", ""))
+	s.events(s.web,
+		visit("p3", "2026-11-02T13:00:00Z", "https://shop.test/pricing", ""),
+		visit("p5", "2026-11-11T10:00:00Z", "https://shop.test/about", ""),
+	)
 
-	pages := s.owner.get("/api/pages?" + november)
-	expect(t, "pages", pages.status, http.StatusOK)
-	expectJSON(t, "every page viewed before going on, by what was paid after it",
-		parse[struct{ Rows json.RawMessage }](t, pages.body).Rows, `[`+
-			`{"path":"/blog/x","people":[2,2,2,2],"paying":2,"revenue":[{"currency":"usd","amount":3800}]},`+
-			`{"path":"/pricing","people":[3,2,1,1],"paying":1,"revenue":[{"currency":"usd","amount":1900}]},`+
-			`{"path":"/about","people":[1,1,0,0],"paying":0,"revenue":[]}]`)
+	type pages struct {
+		Credit    string
+		Rows, All json.RawMessage
+	}
+	usd := func(amount int) string { return fmt.Sprintf(`[{"currency":"usd","amount":%d}]`, amount) }
+	page := func(path, people string, paying int, revenue string) string {
+		return fmt.Sprintf(`{"path":%q,"people":%s,"paying":%d,"revenue":%s}`, path, people, paying, revenue)
+	}
+	noPage := `{"path":"","noPage":true,"people":[0,0,0,0],"paying":1,"revenue":` + usd(1000) + `}`
+	// Everyone who viewed a page in November and went on, each once, and all that was paid in it: 1900 three times,
+	// the renewal less its refund, and the payer of no page.
+	all := `{"path":"","people":[5,4,3,3],"paying":5,"revenue":` + usd(3*1900+1900-500+1000) + `}`
+	for credit, rows := range map[string][]string{
+		// p4's 1900 over three pages is 633, 633 and 634.
+		"split": {
+			page("/blog/x", "[3,3,3,3]", 3, usd(950+1900+633)),
+			page("/blog/y", "[0,0,0,0]", 2, usd(633+1400)),
+			page("/pricing", "[4,3,2,2]", 2, usd(950+634)),
+			page("/about", "[2,1,0,0]", 0, "[]"),
+			noPage,
+		},
+		"last": {
+			page("/pricing", "[4,3,2,2]", 2, usd(1900+1900)),
+			page("/blog/x", "[3,3,3,3]", 1, usd(1900)),
+			page("/blog/y", "[0,0,0,0]", 1, usd(1400)),
+			page("/about", "[2,1,0,0]", 0, "[]"),
+			noPage,
+		},
+		"first": {
+			page("/blog/x", "[3,3,3,3]", 2, usd(1900+1900)),
+			page("/blog/y", "[0,0,0,0]", 2, usd(1900+1400)),
+			page("/pricing", "[4,3,2,2]", 0, "[]"),
+			page("/about", "[2,1,0,0]", 0, "[]"),
+			noPage,
+		},
+	} {
+		got := parse[pages](t, s.owner.get("/api/pages?credit="+credit+"&"+november).body)
+		expect(t, credit+" credit", got.Credit, credit)
+		expectJSON(t, credit+": each payer's money on the pages they viewed before paying", got.Rows,
+			"["+strings.Join(rows, ",")+"]")
+		expectJSON(t, credit+": all of it", got.All, all)
+	}
+	expect(t, "split unless asked", parse[pages](t, s.owner.get("/api/pages?"+november).body).Credit, "split")
+	expect(t, "another credit", s.owner.get("/api/pages?credit=middle&"+november).status, http.StatusBadRequest)
+
 	landed := s.owner.get("/api/attribution?by=landing_page&sort=people&" + november)
-	expectJSON(t, "while by the first page, the pricing page brought one who paid nothing",
-		parse[table](t, landed.body).said(), `["/blog/x 2 2","/pricing 1 0"]`)
+	expectJSON(t, "while by the first page they came to, whenever that was, the pricing page brought one who paid nothing",
+		parse[table](t, landed.body).said(), `["/blog/x 2 2","/blog/y 2 1","/pricing 1 0","unknown 0 0"]`)
 
 	_, tokens := s.owner.connect()
 	agent := s.agent(tokens.Access)
@@ -164,8 +223,8 @@ func TestPagesViewedBeforeConverting(t *testing.T) {
 		dashboard answer
 	}{
 		"pages": {
-			object{"from": "2026-11-01", "to": "2026-11-30", "sort": "rate3", "min_visitors": 3},
-			s.owner.get("/api/pages?sort=rate3&min_visitors=3&" + november),
+			object{"from": "2026-11-01", "to": "2026-11-30", "credit": "last", "sort": "rate3", "min_visitors": 3},
+			s.owner.get("/api/pages?credit=last&sort=rate3&min_visitors=3&" + november),
 		},
 		"attribution": {object{"by": "landing_page", "sort": "people", "from": "2026-11-01", "to": "2026-11-30"}, landed},
 	} {
