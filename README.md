@@ -88,14 +88,14 @@ Ingest on a host of its own whose name no blocklist has, such as `huh.example.co
 
 ## Funnels
 
-Set what counts under **Settings**, or pipe the JSON to `duckfunnel config --data /var/lib/duckfunnel`. A funnel counts the people who took its first step in the chosen days, and how many of them went on to each later step within `windowDays` of it. A step is any of its `events`, from any client unless `sources` names some.
+Set what counts under **Settings**, or pipe the JSON to `duckfunnel config --data /var/lib/duckfunnel`. A funnel counts the people who took its first step in the chosen days, and how many of them went on to each later step, however long it took: no step has a deadline. A step is any of its `events`, from any client unless `sources` names some.
 
 ```json
 {
   "visitEvents": ["page_viewed"],
   "activeEvents": ["note_written"],
   "funnels": [{
-    "id": "main", "name": "Visit to paid", "windowDays": 30, "anyOrder": true,
+    "id": "main", "name": "Visit to paid", "anyOrder": true,
     "steps": [
       {"label": "Visited", "events": ["page_viewed"]},
       {"label": "Signed up", "events": ["signed_up"]},

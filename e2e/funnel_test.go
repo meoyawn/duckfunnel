@@ -12,7 +12,7 @@ import (
 const config = `{
   "visitEvents": ["page_viewed"],
   "activeEvents": ["played"],
-  "funnels": [{"id": "main", "name": "Visit to paid", "windowDays": 30, "steps": [
+  "funnels": [{"id": "main", "name": "Visit to paid", "steps": [
     {"label": "Visited", "events": ["page_viewed"]},
     {"label": "Opened", "events": ["app_opened"], "sources": ["app"]},
     {"label": "Signed up", "events": ["signed_up"]},
@@ -134,15 +134,15 @@ func TestPersonIsOneAcrossClients(t *testing.T) {
 	expect(t, "a repeated payment", string(again.body), `{"accepted":0,"dropped":0,"duplicate":1}`+"\n")
 }
 
-// Steps count in order and within the window.
-func TestFunnelKeepsOrderAndWindow(t *testing.T) {
+// Steps count in order.
+func TestFunnelKeepsOrder(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
 	for i, times := range [][4]string{
 		{"2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"},
 		// Signed up before opening the app.
 		{"2026-11-03", "2026-11-05", "2026-11-04", "2026-11-06"},
-		// Paid after the 30 days.
+		// Never opened the app.
 		{"2026-11-01", "2026-11-02", "2026-11-03", "2026-12-15"},
 		// Entered after the range.
 		{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"},
@@ -167,11 +167,12 @@ func TestFunnelKeepsOrderAndWindow(t *testing.T) {
 		}
 	}
 	expectJSON(t, "in order", s.funnel("from=2026-11-01&to=2026-11-30"), "[2,2,1,1]")
-	expectJSON(t, "outside the range and window", s.funnel("from=2025-11-01&to=2025-11-30"), "[1,0,0,0]")
+	expectJSON(t, "the year before", s.funnel("from=2025-11-01&to=2025-11-30"), "[1,0,0,0]")
 }
 
-// In any order, a step counts whoever took it and every step before it, after the first and within the window, such as
-// people who pay before they make anything. How long it usually takes counts only those who took it after the others.
+// In any order, a step counts whoever took it and every step before it, after the first, such as people who pay
+// before they make anything. How long it usually takes counts only those who took it after the others. No step has a
+// deadline: a config from when funnels had one still names it, and it counts for nothing.
 func TestFunnelInAnyOrder(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
@@ -191,7 +192,7 @@ func TestFunnelInAnyOrder(t *testing.T) {
 		{"2026-11-01T10:05:00Z", "2026-11-04T10:05:00Z", "2026-11-02T10:05:00Z"},
 		// Never made a project.
 		{"2026-11-01T10:05:00Z", "", "2026-11-02T10:05:00Z"},
-		// Paid after the 7 days.
+		// Paid 19 days after the visit.
 		{"2026-11-01T10:05:00Z", "2026-11-02T10:05:00Z", "2026-11-20T10:05:00Z"},
 		// Signed up before the first step.
 		{"2026-10-25T10:05:00Z", "2026-11-02T10:05:00Z", "2026-11-03T10:05:00Z"},
@@ -208,7 +209,7 @@ func TestFunnelInAnyOrder(t *testing.T) {
 			s.events(s.backend, object{"name": "project_created", "account": account, "time": each.made})
 		}
 	}
-	expectJSON(t, "in order, as before", s.funnel("funnel=ordered&"+november), "[6,5,3,1]")
+	expectJSON(t, "in order, as before", s.funnel("funnel=ordered&"+november), "[6,5,3,2]")
 
 	report := read[funnel](s.owner, "/api/funnel?"+november)
 	expect(t, "the report says so", report.AnyOrder, true)
@@ -218,14 +219,14 @@ func TestFunnelInAnyOrder(t *testing.T) {
 		people = append(people, step.People)
 		medians = append(medians, step.MedianSeconds)
 	}
-	expectJSON(t, "in any order", people, "[6,5,4,3]")
-	// Paid 26 hours after making a project, and 2 after signing up, which came after the project; whoever paid
-	// before making a project took no time to get there.
+	expectJSON(t, "in any order", people, "[6,5,4,4]")
+	// Paid 26 hours after making a project, 2 after signing up, which came after the project, and 18 days after
+	// making one; whoever paid before making a project took no time to get there.
 	expectJSON(t, "from the last of the steps before, among those who took the step after them", medians,
-		"[null,300,86400,50400]")
+		"[null,300,86400,93600]")
 
 	rows := read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows
-	expect(t, "where they came from", fmt.Sprint(rows[0].Origin, rows[0].People), "direct[6 5 4 3]")
+	expect(t, "where they came from", fmt.Sprint(rows[0].Origin, rows[0].People), "direct[6 5 4 4]")
 }
 
 // An event that is in two steps takes no time between them, so it says nothing about how long the step usually takes.
@@ -233,7 +234,7 @@ func TestUsuallyTakesSkipsAnEventInTwoSteps(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
 	s.adminWith(`{"visitEvents": ["page_viewed"], "activeEvents": ["played"], "funnels": [{"id": "main",
-	  "name": "First visit to paid", "windowDays": 30, "steps": [
+	  "name": "First visit to paid", "steps": [
 	    {"label": "Came", "events": ["page_viewed", "app_opened", "signed_up"]},
 	    {"label": "Got the app", "events": ["download_started", "app_opened", "signed_up"]},
 	    {"label": "Signed up", "events": ["signed_up"]}

@@ -12,11 +12,9 @@ const (
 	maxSteps         = 12
 	maxStepEvents    = 20
 	maxLabel         = 60
-	maxWindowDays    = 365
 	maxConfigEvents  = 50
 	maxHiddenEmails  = 100
 	maxEmail         = 254
-	defaultWindow    = 30
 	defaultVisitName = "page_viewed"
 )
 
@@ -32,11 +30,11 @@ type Step struct {
 	Sources []string `json:"sources,omitempty"`
 }
 
-// Funnel is a list of steps a person goes through, from the first within WindowDays of it.
+// Funnel is a list of steps a person goes through from the first, however long the rest take: no step has a
+// deadline. A stored config from when funnels had one still names windowDays, and it means nothing.
 type Funnel struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	WindowDays int    `json:"windowDays"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 	// AnyOrder lets the steps after the first be taken in any order: a step counts whoever took it and every step
 	// before it, whichever came first, such as people who pay before they make anything. Otherwise each step counts
 	// only once the one before it was taken.
@@ -75,7 +73,7 @@ func DefaultConfig() Config {
 		VisitEvents:  []string{defaultVisitName},
 		ActiveEvents: []string{},
 		Funnels: []Funnel{{
-			ID: "main", Name: "Visit to paid", WindowDays: defaultWindow,
+			ID: "main", Name: "Visit to paid",
 			Steps: []Step{
 				{Label: "Visited", Events: []string{defaultVisitName}},
 				{Label: "Signed up", Events: []string{"signed_up"}},
@@ -147,9 +145,6 @@ func (f Funnel) Validate() error {
 	}
 	if strings.TrimSpace(f.Name) == "" || len(f.Name) > maxLabel {
 		return fmt.Errorf("funnel %q: name must be 1 to %d characters", f.ID, maxLabel)
-	}
-	if f.WindowDays < 1 || f.WindowDays > maxWindowDays {
-		return fmt.Errorf("funnel %q: windowDays %d must be 1 to %d", f.ID, f.WindowDays, maxWindowDays)
 	}
 	if len(f.Steps) < 1 || len(f.Steps) > maxSteps {
 		return fmt.Errorf("funnel %q: %d steps must be 1 to %d", f.ID, len(f.Steps), maxSteps)

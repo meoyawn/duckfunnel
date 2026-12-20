@@ -583,7 +583,7 @@ type FunnelStep struct {
 	MedianSeconds *float64 `json:"medianSeconds"`
 }
 
-// Funnel counts the people who entered in the range and how far they got within the funnel's window.
+// Funnel counts the people who entered in the range and how far they got, however long it took: no step has a deadline.
 func (w *Warehouse) Funnel(ctx context.Context, funnel domain.Funnel, r Range) ([]FunnelStep, error) {
 	with, args := funnelSteps(funnel, r)
 	var parts []string
@@ -630,7 +630,7 @@ const (
 			SELECT s.person, %[4]ss.entered, min(e."time") AS reached, s.reached AS prior,
 			  arg_min(e.id, (e."time", e.id)) AS reached_id, s.reached_id AS prior_id
 			FROM s%[2]d AS s JOIN activity AS e ON e.person = s.person
-			WHERE %[3]s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
+			WHERE %[3]s AND e."time" >= s.reached
 			GROUP BY s.person, %[4]ss.entered, s.reached, s.reached_id)`
 	anyOrder = `s%[1]d AS MATERIALIZED (
 			SELECT s.person, %[4]ss.entered, greatest(s.reached, min(e."time")) AS reached, s.reached AS prior,
@@ -638,7 +638,7 @@ const (
 			    AS reached_id,
 			  s.reached_id AS prior_id
 			FROM s%[2]d AS s JOIN activity AS e ON e.person = s.person
-			WHERE %[3]s AND e."time" >= s.entered AND e."time" < s.entered + to_days(?)
+			WHERE %[3]s AND e."time" >= s.entered
 			GROUP BY s.person, %[4]ss.entered, s.reached, s.reached_id)`
 )
 
@@ -669,7 +669,6 @@ func stepsFrom(funnel domain.Funnel, r Range, pages bool) (string, []any) {
 		}
 		ctes = append(ctes, fmt.Sprintf(later, i, i-1, condition, carried))
 		args = append(args, conditionArgs...)
-		args = append(args, funnel.WindowDays)
 	}
 	return "WITH " + strings.Join(ctes, ",\n"), args
 }

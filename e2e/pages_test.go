@@ -18,7 +18,7 @@ type store struct {
 
 const storeConfig = `{
   "visitEvents": ["page_viewed"],
-  "funnels": [{"id": "main", "name": "Visit to paid", "windowDays": 30, "steps": [
+  "funnels": [{"id": "main", "name": "Visit to paid", "steps": [
     {"label": "Visited", "events": ["page_viewed"]},
     {"label": "Signed up", "events": ["signed_up"]},
     {"label": "Started checkout", "events": ["checkout_started"]},

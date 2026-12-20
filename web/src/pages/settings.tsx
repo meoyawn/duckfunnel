@@ -576,20 +576,6 @@ function Meaning(props: { config: Config }) {
                       }
                     />
                   </label>
-                  <label class="field">
-                    Days to finish it
-                    <input
-                      type="number"
-                      min="1"
-                      max="365"
-                      value={String(funnel().windowDays)}
-                      onChange={event =>
-                        changeFunnel(index, {
-                          windowDays: Number(event.currentTarget.value),
-                        })
-                      }
-                    />
-                  </label>
                   <label class="check">
                     <input
                       type="checkbox"
@@ -727,7 +713,6 @@ function Meaning(props: { config: Config }) {
                 {
                   id: crypto.randomUUID().slice(0, 8),
                   name: "New funnel",
-                  windowDays: 30,
                   steps: [
                     { label: "", events: [] },
                     { label: "", events: [] },

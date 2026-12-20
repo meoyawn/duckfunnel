@@ -53,14 +53,13 @@ export function FunnelPage(props: { config: Config }) {
                     fallback={
                       <>
                         People who took the first step in these days, and got
-                        to the others in order within {funnel().windowDays}{" "}
-                        days.
+                        to the others in order, however long it took.
                       </>
                     }
                   >
                     People who took the first step in these days, and the
-                    others in any order within {funnel().windowDays} days: a
-                    step counts whoever took it and every step before it.
+                    others in any order, however long it took: a step counts
+                    whoever took it and every step before it.
                     “Usually takes” is from the last of the steps before, for
                     the people who took this one after them.
                   </Show>{" "}

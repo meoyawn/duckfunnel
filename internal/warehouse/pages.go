@@ -108,7 +108,7 @@ func stepJoins(steps int, distinct string) (counts, joins string) {
 
 // Pages counts every page of the funnel's first step people viewed in the range, not only the first they came to:
 // a person counts on each, so the people overlap and do not add up. Each later step is one reached after viewing the
-// page, within the funnel's window and in its order, unless it has none. Paying and revenue are the credit's: the
+// page, however long after, in the funnel's order unless it has none. Paying and revenue are the credit's: the
 // range's payers, by the pages they viewed before they first paid, so the revenue adds up to the range's; payers who
 // viewed none are one row, always last. All is everyone: the people who viewed any page, and every payer.
 func (w *Warehouse) Pages(

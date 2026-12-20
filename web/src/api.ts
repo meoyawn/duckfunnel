@@ -99,7 +99,6 @@ export type FunnelStep = {
 export type FunnelReport = {
   id: string
   name: string
-  windowDays: number
   anyOrder: boolean
   steps: FunnelStep[]
 }
@@ -258,7 +257,6 @@ export type Step = { label: string; events: string[]; sources?: string[] }
 export type Funnel = {
   id: string
   name: string
-  windowDays: number
   anyOrder?: boolean
   steps: Step[]
 }
