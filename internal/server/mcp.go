@@ -217,7 +217,10 @@ func (s *Server) addTools(server *mcp.Server) {
 	mcp.AddTool(server, reader("online", "Online now",
 		"Who is here right now, deduplicated by person, and per device, client and operating system."), s.toolOnline)
 	mcp.AddTool(server, reader("funnel", "Funnel",
-		"How many of the people who entered in a range reached each step, and how long it took."), s.toolFunnel)
+		"How many of the people who entered in a range reached each step, and how long it took. In order, a step "+
+			"counts whoever took it after the one before; when anyOrder is true, whoever took it and every step "+
+			"before it, in any order, and medianSeconds is from the last of those, among the people who took this one "+
+			"after them."), s.toolFunnel)
 	mcp.AddTool(server, reader("attribution", "Attribution",
 		"Which channels, sources or landing pages bring the people who sign up and pay, and convert best: the funnel "+
 			"split by where people first came from, and each origin by link (the site it was on and the labels it "+

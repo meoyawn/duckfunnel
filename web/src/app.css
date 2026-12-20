@@ -467,6 +467,23 @@ input::placeholder {
   font-weight: 400;
 }
 
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.check input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .grow {
   flex: 1 1 220px;
 }
@@ -1486,6 +1503,7 @@ input.least {
 
 @media (pointer: coarse) {
   .button,
+  .check,
   .live-toggle,
   .opener,
   .side nav a,

@@ -32,12 +32,16 @@ type Step struct {
 	Sources []string `json:"sources,omitempty"`
 }
 
-// Funnel is an ordered list of steps a person goes through.
+// Funnel is a list of steps a person goes through, from the first within WindowDays of it.
 type Funnel struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	WindowDays int    `json:"windowDays"`
-	Steps      []Step `json:"steps"`
+	// AnyOrder lets the steps after the first be taken in any order: a step counts whoever took it and every step
+	// before it, whichever came first, such as people who pay before they make anything. Otherwise each step counts
+	// only once the one before it was taken.
+	AnyOrder bool   `json:"anyOrder,omitempty"`
+	Steps    []Step `json:"steps"`
 }
 
 // Config is what a project's reports mean by a visit, an active person and a funnel.

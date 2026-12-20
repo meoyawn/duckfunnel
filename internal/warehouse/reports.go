@@ -577,7 +577,9 @@ type FunnelStep struct {
 	// Everyone is who did this step in the range at all, whether or not an earlier step is known.
 	Everyone int64 `json:"everyone"`
 	// MedianSeconds is how long the step took from the one before, among the people who took it with another event:
-	// one event that is both steps took no time and says nothing about how long the step takes.
+	// one event that is both steps took no time and says nothing about how long the step takes. In any order, it is
+	// from the last of the steps before, among the people who took this one after all of them: whoever took it
+	// earlier took no time to get here, and says nothing either. Nil when nobody is left to say.
 	MedianSeconds *float64 `json:"medianSeconds"`
 }
 
@@ -615,9 +617,30 @@ func (w *Warehouse) Funnel(ctx context.Context, funnel domain.Funnel, r Range) (
 
 // funnelSteps is one CTE per step: who reached it, when and with which event, starting with their first entry in the
 // range. Of events at the same moment the lowest ID reaches the step, so an event that is in two steps reaches both.
+//
+// In order, a step is reached by its first event from the step before on. In any order, it is reached once the person
+// has taken it and every step before it, each from their entry on: by its first event if that came after the steps
+// before, otherwise when the last of those was taken, with that event, so it took no time.
 func funnelSteps(funnel domain.Funnel, r Range) (string, []any) {
 	return stepsFrom(funnel, r, false)
 }
+
+const (
+	inOrder = `s%[1]d AS MATERIALIZED (
+			SELECT s.person, %[4]ss.entered, min(e."time") AS reached, s.reached AS prior,
+			  arg_min(e.id, (e."time", e.id)) AS reached_id, s.reached_id AS prior_id
+			FROM s%[2]d AS s JOIN activity AS e ON e.person = s.person
+			WHERE %[3]s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
+			GROUP BY s.person, %[4]ss.entered, s.reached, s.reached_id)`
+	anyOrder = `s%[1]d AS MATERIALIZED (
+			SELECT s.person, %[4]ss.entered, greatest(s.reached, min(e."time")) AS reached, s.reached AS prior,
+			  CASE WHEN min(e."time") >= s.reached THEN arg_min(e.id, (e."time", e.id)) ELSE s.reached_id END
+			    AS reached_id,
+			  s.reached_id AS prior_id
+			FROM s%[2]d AS s JOIN activity AS e ON e.person = s.person
+			WHERE %[3]s AND e."time" >= s.entered AND e."time" < s.entered + to_days(?)
+			GROUP BY s.person, %[4]ss.entered, s.reached, s.reached_id)`
+)
 
 // stepsFrom is funnelSteps, or with pages, the funnel once for each page of the first step a person viewed, entered
 // the first time they viewed it in the range: each CTE then has the page too.
@@ -625,6 +648,10 @@ func stepsFrom(funnel domain.Funnel, r Range, pages bool) (string, []any) {
 	page, viewed, pageOf, carried := "", "", "", ""
 	if pages {
 		page, viewed, pageOf, carried = "e.path AS page, ", " AND e.path IS NOT NULL", ", e.path", "s.page, "
+	}
+	later := inOrder
+	if funnel.AnyOrder {
+		later = anyOrder
 	}
 	var ctes []string
 	var args []any
@@ -640,12 +667,7 @@ func stepsFrom(funnel domain.Funnel, r Range, pages bool) (string, []any) {
 			args = append(args, r.From, r.end())
 			continue
 		}
-		ctes = append(ctes, fmt.Sprintf(`s%d AS MATERIALIZED (
-			SELECT s.person, %[4]ss.entered, min(e."time") AS reached, s.reached AS prior,
-			  arg_min(e.id, (e."time", e.id)) AS reached_id, s.reached_id AS prior_id
-			FROM s%[2]d AS s JOIN activity AS e ON e.person = s.person
-			WHERE %[3]s AND e."time" >= s.reached AND e."time" < s.entered + to_days(?)
-			GROUP BY s.person, %[4]ss.entered, s.reached, s.reached_id)`, i, i-1, condition, carried))
+		ctes = append(ctes, fmt.Sprintf(later, i, i-1, condition, carried))
 		args = append(args, conditionArgs...)
 		args = append(args, funnel.WindowDays)
 	}

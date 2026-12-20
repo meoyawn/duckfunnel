@@ -48,11 +48,25 @@ export function FunnelPage(props: { config: Config }) {
                 <h2>{funnel().name}</h2>
                 <FunnelSteps funnel={funnel()} full />
                 <p class="hint">
-                  People who took the first step in these days, and got to the
-                  others in order within {funnel().windowDays} days. “Everyone
-                  who did it” also counts people whose earlier steps are not
-                  known, such as someone who installed the app and has not
-                  signed in.
+                  <Show
+                    when={funnel().anyOrder}
+                    fallback={
+                      <>
+                        People who took the first step in these days, and got
+                        to the others in order within {funnel().windowDays}{" "}
+                        days.
+                      </>
+                    }
+                  >
+                    People who took the first step in these days, and the
+                    others in any order within {funnel().windowDays} days: a
+                    step counts whoever took it and every step before it.
+                    “Usually takes” is from the last of the steps before, for
+                    the people who took this one after them.
+                  </Show>{" "}
+                  “Everyone who did it” also counts people whose earlier steps
+                  are not known, such as someone who installed the app and has
+                  not signed in.
                 </p>
               </section>
             )}

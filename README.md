@@ -21,7 +21,7 @@ One Go binary, [DuckDB](https://duckdb.org) for events, SQLite for settings and 
 ## Features
 
 - **Single binary, embedded storage** — DuckDB for analytics events, SQLite for project settings, clients, and team, with nightly and `SIGUSR1` backups.
-- **Cross-client funnels** — follows one person across website, apps, and backend with conversion rates and median time between steps.
+- **Cross-client funnels** — follows one person across website, apps, and backend with conversion rates and median time between steps, in order or in any order.
 - **Revenue attribution** — breaks down channel, source, campaign, referrer, landing page, country, OS, and device down to who paid in the chosen days and how much, by where each payer first came from, expanding into individual referring links. Ranked by revenue, paying people or people; people with no first visit on record are one Unknown row, so the rows add up to the overview's revenue.
 - **Pages viewed before converting** — every page people viewed, not only the first, with how many went on to each step after it. Each payer's money goes to the pages they viewed before they first paid: split evenly, or whole to the last or the first page; payers who viewed none are one row, so every credit adds up to the overview's revenue.
 - **Active users & retention** — deduplicated DAU/WAU/MAU across surfaces, operating systems, and devices, plus weekly retention cohorts.
@@ -85,6 +85,29 @@ Ingest on a host of its own whose name no blocklist has, such as `huh.example.co
 - **Identity & privacy** — identify people with `visitor`, `install`, `account`, or `email` (stored only as a keyed hash). Sending two in one event merges them retroactively; two accounts never merge. `POST /v1/forget` deletes a person.
 - **Devices** — set `device` (`phone`, `tablet`, `desktop`, `tv`, `other`) when the client knows better than the User-Agent (e.g., iPadOS Safari or native apps); otherwise inferred from User-Agent or `os`.
 - **Online presence** — `POST /v1/here` once a minute marks someone online for 2.5 minutes (kept in memory, never stored as an event).
+
+## Funnels
+
+Set what counts under **Settings**, or pipe the JSON to `duckfunnel config --data /var/lib/duckfunnel`. A funnel counts the people who took its first step in the chosen days, and how many of them went on to each later step within `windowDays` of it. A step is any of its `events`, from any client unless `sources` names some.
+
+```json
+{
+  "visitEvents": ["page_viewed"],
+  "activeEvents": ["note_written"],
+  "funnels": [{
+    "id": "main", "name": "Visit to paid", "windowDays": 30, "anyOrder": true,
+    "steps": [
+      {"label": "Visited", "events": ["page_viewed"]},
+      {"label": "Signed up", "events": ["signed_up"]},
+      {"label": "Wrote a note", "events": ["note_written"], "sources": ["app"]},
+      {"label": "Paid", "events": ["paid"]}
+    ]
+  }]
+}
+```
+
+- **In order** (the default): a step counts whoever took it after the step before. "Usually takes" is the median time from that step.
+- **`"anyOrder": true`** (**Steps in any order** in Settings): a step counts whoever took it and every step before it after the first, in whatever order, such as people who pay before they write anything. "Usually takes" is then from the last of the steps before, among the people who took this one after them; whoever took it earlier took no time to get there, and a step nobody took last shows "–". Attribution and Pages count the same way.
 
 ## MCP
 

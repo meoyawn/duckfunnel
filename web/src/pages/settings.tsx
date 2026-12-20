@@ -590,6 +590,18 @@ function Meaning(props: { config: Config }) {
                       }
                     />
                   </label>
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={funnel().anyOrder ?? false}
+                      onChange={event =>
+                        changeFunnel(index, {
+                          anyOrder: event.currentTarget.checked,
+                        })
+                      }
+                    />
+                    Steps in any order
+                  </label>
                   <Show when={draft().funnels.length > 1}>
                     <Act
                       run={() =>

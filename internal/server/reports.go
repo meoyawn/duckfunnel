@@ -86,6 +86,7 @@ type funnelReport struct {
 	ID         string                 `json:"id"`
 	Name       string                 `json:"name"`
 	WindowDays int                    `json:"windowDays"`
+	AnyOrder   bool                   `json:"anyOrder"`
 	Steps      []warehouse.FunnelStep `json:"steps"`
 }
 
@@ -163,7 +164,7 @@ func makeFunnel(
 	if err != nil {
 		return nil, err
 	}
-	return &funnelReport{funnel.ID, funnel.Name, funnel.WindowDays, steps}, nil
+	return &funnelReport{funnel.ID, funnel.Name, funnel.WindowDays, funnel.AnyOrder, steps}, nil
 }
 
 func (s *Server) readOverview(_ http.ResponseWriter, r *http.Request) (any, error) {

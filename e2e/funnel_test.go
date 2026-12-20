@@ -21,7 +21,8 @@ const config = `{
 }`
 
 type funnel struct {
-	Steps []struct {
+	AnyOrder bool
+	Steps    []struct {
 		Label         string
 		People        int
 		Everyone      int
@@ -167,6 +168,64 @@ func TestFunnelKeepsOrderAndWindow(t *testing.T) {
 	}
 	expectJSON(t, "in order", s.funnel("from=2026-11-01&to=2026-11-30"), "[2,2,1,1]")
 	expectJSON(t, "outside the range and window", s.funnel("from=2025-11-01&to=2025-11-30"), "[1,0,0,0]")
+}
+
+// In any order, a step counts whoever took it and every step before it, after the first and within the window, such as
+// people who pay before they make anything. How long it usually takes counts only those who took it after the others.
+func TestFunnelInAnyOrder(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	const steps = `"windowDays": 7, "steps": [
+	    {"label": "Visited", "events": ["page_viewed"]},
+	    {"label": "Signed up", "events": ["signed_up"]},
+	    {"label": "Made a project", "events": ["project_created"]},
+	    {"label": "Paid", "events": ["paid"]}
+	  ]`
+	s.adminWith(`{"visitEvents": ["page_viewed"], "activeEvents": ["played"], "funnels": [
+	  {"id": "main", "name": "Visit to paid", "anyOrder": true, `+steps+`},
+	  {"id": "ordered", "name": "Visit to paid in order", `+steps+`}
+	]}`, "config")
+	for i, each := range []struct{ signedUp, made, paid string }{
+		{"2026-11-01T10:05:00Z", "2026-11-02T10:05:00Z", "2026-11-03T12:05:00Z"},
+		// Paid before making a project.
+		{"2026-11-01T10:05:00Z", "2026-11-04T10:05:00Z", "2026-11-02T10:05:00Z"},
+		// Never made a project.
+		{"2026-11-01T10:05:00Z", "", "2026-11-02T10:05:00Z"},
+		// Paid after the 7 days.
+		{"2026-11-01T10:05:00Z", "2026-11-02T10:05:00Z", "2026-11-20T10:05:00Z"},
+		// Signed up before the first step.
+		{"2026-10-25T10:05:00Z", "2026-11-02T10:05:00Z", "2026-11-03T10:05:00Z"},
+		// Made a project before signing up, then paid two hours after signing up.
+		{"2026-11-01T10:05:00Z", "2026-11-01T10:01:00Z", "2026-11-01T12:05:00Z"},
+	} {
+		visitor, account := fmt.Sprintf("v%d", i), fmt.Sprintf("a%d", i)
+		s.events(s.web, visit(visitor, "2026-11-01T10:00:00Z", "https://shop.test/", ""))
+		s.events(s.backend,
+			object{"name": "signed_up", "visitor": visitor, "account": account, "time": each.signedUp},
+			object{"name": "paid", "account": account, "amount": 900, "currency": "usd", "time": each.paid},
+		)
+		if each.made != "" {
+			s.events(s.backend, object{"name": "project_created", "account": account, "time": each.made})
+		}
+	}
+	expectJSON(t, "in order, as before", s.funnel("funnel=ordered&"+november), "[6,5,3,1]")
+
+	report := read[funnel](s.owner, "/api/funnel?"+november)
+	expect(t, "the report says so", report.AnyOrder, true)
+	var people []int
+	var medians []*float64
+	for _, step := range report.Steps {
+		people = append(people, step.People)
+		medians = append(medians, step.MedianSeconds)
+	}
+	expectJSON(t, "in any order", people, "[6,5,4,3]")
+	// Paid 26 hours after making a project, and 2 after signing up, which came after the project; whoever paid
+	// before making a project took no time to get there.
+	expectJSON(t, "from the last of the steps before, among those who took the step after them", medians,
+		"[null,300,86400,50400]")
+
+	rows := read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows
+	expect(t, "where they came from", fmt.Sprint(rows[0].Origin, rows[0].People), "direct[6 5 4 3]")
 }
 
 // An event that is in two steps takes no time between them, so it says nothing about how long the step usually takes.

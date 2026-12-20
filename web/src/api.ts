@@ -100,6 +100,7 @@ export type FunnelReport = {
   id: string
   name: string
   windowDays: number
+  anyOrder: boolean
   steps: FunnelStep[]
 }
 
@@ -258,6 +259,7 @@ export type Funnel = {
   id: string
   name: string
   windowDays: number
+  anyOrder?: boolean
   steps: Step[]
 }
 
