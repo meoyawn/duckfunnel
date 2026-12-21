@@ -132,7 +132,7 @@ func (w *Warehouse) Person(ctx context.Context, id uuid.UUID) (*Person, error) {
 		  p.channel, p.utm_source, p.utm_campaign, p.referrer, p.landing, p.country,
 		  (SELECT count(*) FROM aliases AS a WHERE a.person = p.id AND a.kind = 'visitor'),
 		  (SELECT count(*) FROM aliases AS a WHERE a.person = p.id AND a.kind = 'install')
-		FROM people AS p
+		FROM origins AS p
 		WHERE p.id = coalesce((SELECT m.into_person FROM merges AS m WHERE m.person = ?::UUID), ?::UUID)`,
 		[]any{id.String(), id.String()}, func(rows *sql.Rows, each *Person) error {
 			return rows.Scan(&each.ID, &each.HasAccount, &each.Hidden, &each.FirstSeen, &each.Channel, &each.Source,

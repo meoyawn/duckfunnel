@@ -74,3 +74,15 @@ FROM events AS e
 LEFT JOIN merges AS m ON m.person = e.person
 LEFT JOIN people AS p ON p.id = coalesce(m.into_person, e.person)
 WHERE p.hidden IS NOT TRUE;
+
+-- People with how they came: their first visit, only when nothing of theirs was recorded before it. Someone who signed
+-- up, paid or used the app before any visit of theirs came some way nobody saw, and a later visit, such as a customer
+-- coming back to their account, is not how they came.
+CREATE OR REPLACE VIEW origins AS
+SELECT * EXCLUDE (came) REPLACE (
+  if(came, touched, NULL) AS touched, if(came, channel, NULL) AS channel, if(came, referrer, NULL) AS referrer,
+  if(came, utm_source, NULL) AS utm_source, if(came, utm_medium, NULL) AS utm_medium,
+  if(came, utm_campaign, NULL) AS utm_campaign, if(came, utm_term, NULL) AS utm_term,
+  if(came, utm_content, NULL) AS utm_content, if(came, landing, NULL) AS landing
+)
+FROM (SELECT *, touched <= first_seen AS came FROM people);

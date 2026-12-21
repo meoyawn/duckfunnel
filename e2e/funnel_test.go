@@ -225,8 +225,12 @@ func TestFunnelInAnyOrder(t *testing.T) {
 	expectJSON(t, "from the last of the steps before, among those who took the step after them", medians,
 		"[null,300,86400,93600]")
 
-	rows := read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows
-	expect(t, "where they came from", fmt.Sprint(rows[0].Origin, rows[0].People), "direct[6 5 4 4]")
+	var came []string
+	for _, row := range read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows {
+		came = append(came, fmt.Sprint(row.Origin, row.People))
+	}
+	// Whoever signed up before their first visit came some way nobody saw.
+	expectJSON(t, "where they came from, adding up to the funnel", came, `["direct[5 5 4 4]","[1 0 0 0]"]`)
 }
 
 // An event that is in two steps takes no time between them, so it says nothing about how long the step usually takes.
@@ -321,16 +325,17 @@ func TestChannels(t *testing.T) {
 	} {
 		s.events(s.web, visit(fmt.Sprintf("v%d", i), "2026-11-01T10:00:00Z", each.page, each.referrer))
 	}
-	// Coming back from Google's sign-in, or from another page of the site, is not where anyone came from.
+	// Coming back from Google's sign-in, or from another page of the site, is not where anyone came from: whoever
+	// came that way first is not known.
 	s.events(s.web,
-		visit("v0", "2026-10-31T10:00:00Z", "https://shop.test/", "https://accounts.google.com/"),
-		visit("v0", "2026-10-31T11:00:00Z", "https://shop.test/pricing", "https://www.shop.test/"),
+		visit("signed-in", "2026-11-01T10:00:00Z", "https://shop.test/", "https://accounts.google.com/"),
+		visit("inside", "2026-11-01T10:00:00Z", "https://shop.test/pricing", "https://www.shop.test/"),
 	)
 	got := map[string]int{}
 	for _, row := range read[attribution](s.owner, "/api/attribution?by=channel&"+november).Rows {
 		got[row.Origin] = row.People[0]
 	}
-	expectJSON(t, "channels", got, `{"ai":2,"campaign":1,"direct":1,"email":2,"paid search":1,"paid social":1,`+
+	expectJSON(t, "channels", got, `{"":2,"ai":2,"campaign":1,"direct":1,"email":2,"paid search":1,"paid social":1,`+
 		`"referral":1,"search":2,"video":1}`)
 }
 

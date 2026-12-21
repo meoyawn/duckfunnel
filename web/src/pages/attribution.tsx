@@ -362,8 +362,9 @@ export function AttributionPage(props: { config: Config }) {
                 A person counts for the first visit we know of, even one before
                 these days. Paying and Revenue are who paid in these days and
                 what they paid, refunds taken off, whenever they first came;
-                Unknown is people with no first visit on record, so the total is
-                the overview’s revenue. Rates are shares of the first step.
+                Unknown is people with no first visit on record, or who signed
+                up, paid or used the app before it, so the total is the
+                overview’s revenue. Rates are shares of the first step.
                 Search engines don’t pass on what was searched for.
               </p>
             </section>

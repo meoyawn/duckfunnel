@@ -47,7 +47,7 @@ func snapshotTables() []string {
 		 SELECT p.id AS person, p.account IS NOT NULL AS has_account, p.first_seen, max(a."time") AS last_seen,
 		   p.touched AS first_touch, p.channel, p.referrer, p.utm_source, p.utm_medium, p.utm_campaign,
 		   p.utm_term, p.utm_content, p.landing, p.country
-		 FROM people AS p JOIN activity AS a ON a.person = p.id
+		 FROM origins AS p JOIN activity AS a ON a.person = p.id
 		 GROUP BY ALL`,
 	}
 }

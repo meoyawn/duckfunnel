@@ -15,7 +15,8 @@ import (
 // they came by.
 type AttributionRow struct {
 	Origin string `json:"origin"`
-	// Unknown is the row of the people no first visit is on record for: whatever brought them, nobody saw it.
+	// Unknown is the row of the people no first visit is on record for, or who were seen before it: whatever brought
+	// them, nobody saw it.
 	Unknown bool `json:"unknown,omitempty"`
 	// Channel is the kind of place most of a source's people came from.
 	Channel string `json:"channel,omitempty"`
@@ -48,7 +49,7 @@ func (t *Touch) fields() []any {
 	return []any{&t.Channel, &t.Referrer, &t.Source, &t.Medium, &t.Campaign, &t.Term, &t.Content}
 }
 
-// origin tells rows apart: people no first visit is on record for are a row of their own.
+// origin tells rows apart: people with no first visit on record, or seen before it, are a row of their own.
 type origin struct {
 	value   string
 	unknown bool
@@ -85,7 +86,7 @@ func newAttributionQuery(funnel domain.Funnel, by Breakdown, r Range) attributio
 		  x.person IN (SELECT person FROM paid) AS pays,
 		  x.person IN (SELECT person FROM paid WHERE amount > 0) AS paying
 		FROM (SELECT person FROM s0 UNION SELECT person FROM paid) AS x
-		LEFT JOIN people AS p ON p.id = x.person LEFT JOIN i ON i.person = x.person)`
+		LEFT JOIN origins AS p ON p.id = x.person LEFT JOIN i ON i.person = x.person)`
 	columns, joins := make([]string, len(funnel.Steps)), make([]string, len(funnel.Steps))
 	for i := range funnel.Steps {
 		columns[i] = fmt.Sprintf("count(s%d.person)", i)

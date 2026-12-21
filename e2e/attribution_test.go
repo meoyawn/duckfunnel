@@ -41,7 +41,8 @@ func (r ranked) rows() []string {
 }
 
 // What people paid in the range goes to where they first came from, whenever that was, and adds up to the range's
-// revenue: whoever paid with no first visit on record is the unknown row, last.
+// revenue: whoever paid with no first visit on record is the unknown row, last. So is whoever signed up or paid before
+// any visit of theirs was recorded: a customer coming back to the site later did not come by that visit.
 func TestAttributionRevenue(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
@@ -75,12 +76,17 @@ func TestAttributionRevenue(t *testing.T) {
 		paid("a-g3", 500, "2026-11-08T10:00:00Z"),
 		paid("a-d1", 1900, "2026-11-08T10:00:00Z"),
 		paid("a-c1", 1900, "2026-11-09T10:00:00Z"),
-		// Paid before the range.
-		paid("a-c1", 1900, "2026-10-09T10:00:00Z"),
+		// Paid before the range, after coming.
+		paid("a-g3", 1900, "2026-10-20T10:00:00Z"),
 		// Nobody saw how this one came.
 		object{"name": "signed_up", "account": "a-u", "time": "2026-11-10T10:00:00Z"},
 		paid("a-u", 5000, "2026-11-10T11:00:00Z"),
+		object{"name": "signed_up", "account": "a-r", "time": "2026-11-10T10:00:00Z"},
+		paid("a-r", 3000, "2026-11-11T10:00:00Z"),
 	)
+	// The customer comes back to their account, straight from the address bar.
+	s.events(s.web, visit("r1", "2026-11-25T10:00:00Z", "https://shop.test/account", ""))
+	s.events(s.backend, object{"name": "signed_in", "visitor": "r1", "account": "a-r", "time": "2026-11-25T10:00:01Z"})
 
 	got := read[ranked](s.owner, "/api/attribution?by=source&"+november)
 	expect(t, "ranked by revenue when the range has some", got.Sort, "revenue")
@@ -89,7 +95,7 @@ func TestAttributionRevenue(t *testing.T) {
 		`"chatgpt.com ai 3 1 [{usd 1900}]",`+
 		`"duckduckgo.com search 1 1 [{usd 1900}]",`+
 		`" direct 5 0 []",`+
-		`"unknown  0 1 [{usd 5000}]"]`)
+		`"unknown  1 2 [{usd 8000}]"]`)
 
 	overview := read[struct{ Revenue []money }](s.owner, "/api/overview?"+november)
 	total := 0
@@ -98,8 +104,8 @@ func TestAttributionRevenue(t *testing.T) {
 			total += each.Amount
 		}
 	}
-	expectJSON(t, "the range's revenue", overview.Revenue, `[{"Currency":"usd","Amount":11300}]`)
-	expect(t, "the rows add up to it", total, 11300)
+	expectJSON(t, "the range's revenue", overview.Revenue, `[{"Currency":"usd","Amount":14300}]`)
+	expect(t, "the rows add up to it", total, 14300)
 
 	byPeople := read[ranked](s.owner, "/api/attribution?by=source&sort=people&"+november)
 	expectJSON(t, "ranked by people when asked", byPeople.rows(), `[`+
@@ -107,7 +113,7 @@ func TestAttributionRevenue(t *testing.T) {
 		`"chatgpt.com ai 3 1 [{usd 1900}]",`+
 		`"google.com search 2 2 [{usd 2500}]",`+
 		`"duckduckgo.com search 1 1 [{usd 1900}]",`+
-		`"unknown  0 1 [{usd 5000}]"]`)
+		`"unknown  1 2 [{usd 8000}]"]`)
 	byPaying := read[ranked](s.owner, "/api/attribution?by=source&sort=paying&"+november)
 	expect(t, "ranked by who paid", byPaying.rows()[0], "google.com search 2 2 [{usd 2500}]")
 
