@@ -172,7 +172,9 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 		case "query":
 			arguments["sql"] = `SELECT "name", count(*) FROM events GROUP BY 1`
 		case "compare":
-			arguments = object{"start": "signed_up", "goals": []string{"paid"}}
+			arguments = object{
+				"start": "signed_up", "goals": []string{"paid"}, "ranges": []object{days("2026-11-01", "2026-11-30")},
+			}
 		}
 		if text, failed := call(t, agent, tool, arguments); failed {
 			t.Errorf("%s: %s", tool, text)

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/meoyawn/duckfunnel/internal/domain"
@@ -12,39 +13,41 @@ import (
 
 const (
 	maxGoals       = 10
+	maxRanges      = 10
 	maxWindow      = 366
 	defaultWindow  = 7
 	compareTitle   = "Compare outcomes"
-	compareExplain = "What people did within a number of days after an event, group by group: such as after " +
-		"sequence_started, by variant, who paid within 14 days. A person counts once, from their first start event in " +
-		"the range, in that event's group; the goals and the money are what came after it, so groups treated at " +
-		"different times are compared over the same time. Start from the event that put people in their group, never " +
-		"from what they were then sent. finished are the people whose window is over, with the rate that reached each " +
-		"goal; unfinished still have time, and must not be compared. Revenue is what they paid within the window, " +
-		"refunds in it taken off. verdicts say for each goal whether any difference between groups is more than chance " +
-		"would make with this many people (Fisher's exact test, corrected for the number of pairs, among the 10 largest " +
-		"groups): when differs is false, tell the person there is no difference to act on yet. Revenue is not tested: a " +
-		"few payers make it swing."
+	compareExplain = "What people did within a number of days after an event, in ranges of days side by side: such as " +
+		"who paid within 14 days of signing up, before a change shipped and after it. A person counts once, from their " +
+		"first start event in the ranges, in that event's range; the goals and the money are what came after it, so " +
+		"everyone is given the same time. Start from the event the change comes after, never from what the change does: " +
+		"for an email, from what triggers it, not from its being sent. finished are the people whose window is over, " +
+		"with the rate that reached each goal; unfinished still have time, and must not be compared. Revenue is what " +
+		"they paid within the window, refunds in it taken off. verdicts, for two ranges or more, say for each goal " +
+		"whether any difference between them is more than chance would make with this many people (Fisher's exact test, " +
+		"corrected for the number of pairs): when differs is false, tell the person there is no difference to act on " +
+		"yet. When it is true, whatever else changed between the ranges may still be why. Revenue is not tested: a few " +
+		"payers make it swing."
 )
 
 type compareInput struct {
-	Start string            `json:"start" jsonschema:"the event people are counted from, such as sequence_started"`
-	Where map[string]string `json:"where,omitempty" jsonschema:"properties the start event must have, each as text"`
-	By    string            `json:"by,omitempty" jsonschema:"the start event's property to group by, such as variant"`
-	Goals []string          `json:"goals" jsonschema:"1 to 10 events to look for after it, such as paid"`
-	Days  int               `json:"days,omitempty" jsonschema:"days after the start event a goal counts in; 7"`
-	From  string            `json:"from,omitempty" jsonschema:"first day of start events, like 2026-11-01"`
-	To    string            `json:"to,omitempty" jsonschema:"last day of start events, like 2026-11-30"`
+	Start  string            `json:"start" jsonschema:"the event people are counted from, such as signed_up"`
+	Where  map[string]string `json:"where,omitempty" jsonschema:"properties the start event must have, each as text"`
+	Goals  []string          `json:"goals" jsonschema:"1 to 10 events to look for after it, such as paid"`
+	Days   int               `json:"days,omitempty" jsonschema:"days after the start event a goal counts in; 7"`
+	Ranges []compareRange    `json:"ranges" jsonschema:"1 to 10 ranges of start events' days, none overlapping another"`
+}
+
+type compareRange struct {
+	From string `json:"from" jsonschema:"first day, like 2026-11-01"`
+	To   string `json:"to" jsonschema:"last day, like 2026-11-30"`
 }
 
 type compareReport struct {
 	Start    string              `json:"start"`
 	Where    map[string]string   `json:"where,omitempty"`
-	By       string              `json:"by,omitempty"`
 	Days     int                 `json:"days"`
-	From     string              `json:"from"`
-	To       string              `json:"to"`
-	Groups   []warehouse.Group   `json:"groups"`
+	Ranges   []warehouse.Period  `json:"ranges"`
 	Verdicts []warehouse.Verdict `json:"verdicts,omitempty"`
 }
 
@@ -57,14 +60,7 @@ func (c compareInput) check() error {
 			return refuse(http.StatusBadRequest, "event %q must be snake_case", cut(name, maxName))
 		}
 	}
-	names := []string{}
-	if c.By != "" {
-		names = append(names, c.By)
-	}
 	for name := range c.Where {
-		names = append(names, name)
-	}
-	for _, name := range names {
 		if !propertyKey.MatchString(name) {
 			return refuse(http.StatusBadRequest, "property %q must be snake_case", cut(name, maxName))
 		}
@@ -73,6 +69,28 @@ func (c compareInput) check() error {
 		return refuse(http.StatusBadRequest, "days %d must be 1 to %d", c.Days, maxWindow)
 	}
 	return nil
+}
+
+// ranges are the days asked for, in the order they were.
+func (c compareInput) ranges() ([]warehouse.Range, error) {
+	if len(c.Ranges) == 0 || len(c.Ranges) > maxRanges {
+		return nil, refuse(http.StatusBadRequest, "ranges: give 1 to %d, not %d", maxRanges, len(c.Ranges))
+	}
+	ranges := make([]warehouse.Range, len(c.Ranges))
+	for i, each := range c.Ranges {
+		found, err := warehouse.NewRange(each.From, each.To)
+		if err != nil {
+			return nil, refuse(http.StatusBadRequest, "%v", err)
+		}
+		ranges[i] = found
+	}
+	ordered := slices.SortedFunc(slices.Values(ranges), func(a, b warehouse.Range) int { return a.From.Compare(b.From) })
+	for i := 1; i < len(ordered); i++ {
+		if !ordered[i].From.After(ordered[i-1].To) {
+			return nil, refuse(http.StatusBadRequest, "ranges overlap on %s", ordered[i].From.Format(dateLayout))
+		}
+	}
+	return ranges, nil
 }
 
 func (s *Server) toolCompare(
@@ -87,22 +105,19 @@ func (s *Server) toolCompare(
 	if err := input.check(); err != nil {
 		return nil, nil, err
 	}
-	asked, err := namedRange(input.From, input.To)
+	ranges, err := input.ranges()
 	if err != nil {
 		return nil, nil, err
 	}
-	groups, err := s.warehouse.Compare(ctx, warehouse.Comparison{
-		Start: input.Start, Where: input.Where, By: input.By, Goals: input.Goals, Days: input.Days,
-	}, asked, time.Now().UTC())
+	periods, err := s.warehouse.Compare(ctx, warehouse.Comparison{
+		Start: input.Start, Where: input.Where, Goals: input.Goals, Days: input.Days, Ranges: ranges,
+	}, time.Now().UTC())
 	if err != nil {
 		return nil, nil, s.toolError(ctx, err)
 	}
-	answer := &compareReport{
-		Start: input.Start, Where: input.Where, By: input.By, Days: input.Days,
-		From: asked.From.Format(dateLayout), To: asked.To.Format(dateLayout), Groups: groups,
-	}
-	if input.By != "" {
-		answer.Verdicts = warehouse.Judge(input.Goals, groups)
+	answer := &compareReport{Start: input.Start, Where: input.Where, Days: input.Days, Ranges: periods}
+	if len(periods) > 1 {
+		answer.Verdicts = warehouse.Judge(input.Goals, periods)
 	}
 	return nil, answer, nil
 }

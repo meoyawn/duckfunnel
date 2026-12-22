@@ -115,7 +115,7 @@ Point any MCP client at `https://analytics.example.com/mcp` to authorize via OAu
 
 Exposes `project`, `overview`, `funnel`, `attribution`, `pages`, `compare`, `active`, `retention`, and read-only DuckDB `query` (executed in an isolated subprocess on a snapshot).
 
-`compare` answers what people did after something happened to them: for a start event, by one of its properties, how many reached each goal within a number of days, and what they paid. After `sequence_started`, by `variant`, it says which version of an email sequence brought more people to pay, over the same time for each, and says plainly when there are too few people to tell. [pochta](https://github.com/meoyawn/pochta) sends those events by itself.
+`compare` says whether a change worked: for a start event, how many people reached each goal within a number of days of it, and what they paid, in the days before the change next to the days after. Everyone gets the same time, people who still have some are apart, and it says plainly when there are too few to tell. For an email [pochta](https://github.com/meoyawn/pochta) sends, start from what triggers it, such as `signed_up`.
 
 ## Develop
 
