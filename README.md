@@ -113,7 +113,9 @@ Set what counts under **Settings**, or pipe the JSON to `duckfunnel config --dat
 
 Point any MCP client at `https://analytics.example.com/mcp` to authorize via OAuth in the dashboard, or mint a bearer token for local agents with `duckfunnel token --data /var/lib/duckfunnel --name agent`.
 
-Exposes `project`, `overview`, `funnel`, `attribution`, `pages`, `active`, `retention`, and read-only DuckDB `query` (executed in an isolated subprocess on a snapshot).
+Exposes `project`, `overview`, `funnel`, `attribution`, `pages`, `compare`, `active`, `retention`, and read-only DuckDB `query` (executed in an isolated subprocess on a snapshot).
+
+`compare` answers what people did after something happened to them: for a start event, by one of its properties, how many reached each goal within a number of days, and what they paid. After `sequence_started`, by `variant`, it says which version of an email sequence brought more people to pay, over the same time for each, and says plainly when there are too few people to tell. [pochta](https://github.com/meoyawn/pochta) sends those events by itself.
 
 ## Develop
 

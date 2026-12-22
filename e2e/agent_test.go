@@ -165,11 +165,14 @@ func TestAgentConnectsThroughOAuth(t *testing.T) {
 	}
 	slices.Sort(names)
 	expectJSON(t, "tools", names,
-		`["active","attribution","events","funnel","online","overview","pages","project","query","retention"]`)
+		`["active","attribution","compare","events","funnel","online","overview","pages","project","query","retention"]`)
 	for _, tool := range names {
 		arguments := object{}
-		if tool == "query" {
+		switch tool {
+		case "query":
 			arguments["sql"] = `SELECT "name", count(*) FROM events GROUP BY 1`
+		case "compare":
+			arguments = object{"start": "signed_up", "goals": []string{"paid"}}
 		}
 		if text, failed := call(t, agent, tool, arguments); failed {
 			t.Errorf("%s: %s", tool, text)
