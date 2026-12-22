@@ -1,6 +1,6 @@
-// Package duckfunnel sends a product's events to a duckfunnel server (POST /v1/in of its openapi.yaml) as one of its
-// clients: a backend, with a server client, which may say who someone is and what they paid. Import it by name, since
-// formatters guess a package's name from its path's last element:
+// Package duckfunnel tells a duckfunnel server (its openapi.yaml) what a product's people do, as one of its clients: a
+// backend, with a server client, which may say who someone is and what they paid. Import it by name, since formatters
+// guess a package's name from its path's last element:
 //
 //	import duckfunnel "github.com/meoyawn/duckfunnel/sdk/go"
 //
@@ -15,6 +15,8 @@
 //	queue := client.Queue(duckfunnel.QueueOptions{Report: logRefusals})
 //	defer queue.Close(shutdownCtx)
 //	queue.Track(duckfunnel.Event{ID: "signed_up:" + userID, Name: "signed_up", Account: userID})
+//
+// [Client.Here] says who has the product open now, and [Client.Forget] deletes someone.
 //
 // Give every event an ID derived from what it records, such as its database row, so a retry or a backfill of the
 // same history never counts it twice. A nil *Client and a nil *Queue send nothing, for a program that counts only
@@ -96,14 +98,15 @@ func (r Result) add(other Result) Result {
 	}
 }
 
-// Error is duckfunnel refusing the client itself, such as for a wrong ID or secret: nothing it sends is taken.
+// Error is duckfunnel's refusal, which it will give again: of the client itself, such as for a wrong ID or secret, or of
+// what [Client.Here] or [Client.Forget] asked. Events are refused one by one, in a [Result].
 type Error struct {
 	Status int
 	Reason string
 }
 
 func (e *Error) Error() string {
-	return fmt.Sprintf("duckfunnel refused the client with %d: %s", e.Status, e.Reason)
+	return fmt.Sprintf("duckfunnel refused with %d: %s", e.Status, e.Reason)
 }
 
 // Options say how a [Client] sends.
@@ -116,7 +119,7 @@ type Options struct {
 
 // Client sends events to duckfunnel as one of its clients. Its methods are safe to call from many goroutines.
 type Client struct {
-	endpoint   string
+	origin     *url.URL
 	id, secret string
 	http       *http.Client
 	atOnce     int
@@ -133,9 +136,7 @@ func New(origin *url.URL, id, secret string, options Options) *Client {
 	if atOnce <= 0 || atOnce > mostAtOnce {
 		atOnce = mostAtOnce
 	}
-	return &Client{
-		endpoint: origin.JoinPath("v1", "in").String(), id: id, secret: secret, http: client, atOnce: atOnce,
-	}
+	return &Client{origin: origin, id: id, secret: secret, http: client, atOnce: atOnce}
 }
 
 // Send sends events and keeps trying until it knows what became of every one, or ctx ends. It sends the same events
@@ -168,73 +169,126 @@ func (c *Client) Send(ctx context.Context, events ...Event) (Result, error) {
 }
 
 func (c *Client) sendBatch(ctx context.Context, batch []openapi.NewEvent) (Result, error) {
+	var stored openapi.Stored
+	err := c.settle(ctx, "in", openapi.NewEvents{Events: batch}, &stored)
+	var refused *Error
+	if !errors.As(err, &refused) ||
+		(refused.Status != http.StatusBadRequest && refused.Status != http.StatusRequestEntityTooLarge) {
+		return Result{
+			Accepted: int(stored.Accepted), Duplicate: int(stored.Duplicate), Dropped: int(stored.Dropped),
+		}, err
+	}
+	if len(batch) == 1 {
+		return Result{Refused: []Refusal{{ID: batch[0].Id, Reason: refused.Reason}}}, nil
+	}
+	half := len(batch) / 2
+	left, err := c.sendBatch(ctx, batch[:half])
+	if err != nil {
+		return left, err
+	}
+	right, err := c.sendBatch(ctx, batch[half:])
+	return left.add(right), err
+}
+
+// Presence is someone who has the product in front of them. At least one of Account, Install and Visitor says who.
+type Presence struct {
+	Account, Install, Visitor string
+	// URL is the page they have open: only its path is kept.
+	URL string
+	// UserAgent is their browser's, never the program's own: a bot is not online.
+	UserAgent string
+	// Country is two capital letters, such as DE.
+	Country string
+}
+
+// Here says someone is here now. Send it once a minute while they are: they count as online until two and a half
+// minutes after the last one. It asks once, since a lost one doesn't matter.
+func (c *Client) Here(ctx context.Context, who Presence) error {
+	if c == nil {
+		return nil
+	}
+	return c.post(ctx, "here", openapi.Online{
+		Account: given(who.Account), Install: given(who.Install), Visitor: given(who.Visitor), Url: given(who.URL),
+		UserAgent: given(who.UserAgent), Country: given(who.Country),
+	}, nil)
+}
+
+// Person is someone by exactly one of their IDs.
+type Person struct {
+	Account, Email, Install, Visitor string
+}
+
+// Forget deletes everything duckfunnel knows about a person, and succeeds when it knows nothing. Like [Client.Send] it
+// keeps trying until it is done, duckfunnel refuses ([Error]), or ctx ends: then ask again later.
+func (c *Client) Forget(ctx context.Context, who Person) error {
+	if c == nil {
+		return nil
+	}
+	return c.settle(ctx, "forget", openapi.Forget{
+		Account: given(who.Account), Email: given(who.Email), Install: given(who.Install), Visitor: given(who.Visitor),
+	}, nil)
+}
+
+// settle posts until duckfunnel has taken it or refused it ([Error]), or ctx ends. It waits longer each time.
+func (c *Client) settle(ctx context.Context, path string, body, into any) error {
 	wait := firstWait
 	for {
-		stored, status, reason, err := c.post(ctx, batch)
-		switch {
-		case err == nil && status == http.StatusOK:
-			return Result{
-				Accepted: int(stored.Accepted), Duplicate: int(stored.Duplicate), Dropped: int(stored.Dropped),
-			}, nil
-		case err == nil && (status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge):
-			if len(batch) == 1 {
-				return Result{Refused: []Refusal{{ID: batch[0].Id, Reason: reason}}}, nil
-			}
-			half := len(batch) / 2
-			left, err := c.sendBatch(ctx, batch[:half])
-			if err != nil {
-				return left, err
-			}
-			right, err := c.sendBatch(ctx, batch[half:])
-			return left.add(right), err
-		case err == nil && status != http.StatusTooManyRequests && status < http.StatusInternalServerError:
-			return Result{}, &Error{Status: status, Reason: reason}
-		case err == nil:
-			err = fmt.Errorf("duckfunnel answered %d: %s", status, reason)
+		err := c.post(ctx, path, body, into)
+		var refused *Error
+		if err == nil || errors.As(err, &refused) {
+			return err
 		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return Result{}, fmt.Errorf("duckfunnel: %w, after %w", ctx.Err(), err)
+			return fmt.Errorf("duckfunnel: %w, after %w", ctx.Err(), err)
 		case <-timer.C:
 		}
 		wait = min(wait*2, longestWait)
 	}
 }
 
-func (c *Client) post(ctx context.Context, batch []openapi.NewEvent) (openapi.Stored, int, string, error) {
-	var stored openapi.Stored
-	body, err := json.Marshal(openapi.NewEvents{Events: batch})
+// post asks once, and reads the answer into a value unless it is nil. An [Error] is final; any other may pass.
+func (c *Client) post(ctx context.Context, path string, body, into any) error {
+	encoded, err := json.Marshal(body)
 	if err != nil {
-		return stored, 0, "", fmt.Errorf("encode events: %w", err)
+		return &Error{Status: http.StatusBadRequest, Reason: fmt.Sprintf("encode: %v", err)}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, c.origin.JoinPath("v1", path).String(), bytes.NewReader(encoded))
 	if err != nil {
-		return stored, 0, "", fmt.Errorf("make the request: %w", err)
+		return fmt.Errorf("make the request: %w", err)
 	}
 	request.SetBasicAuth(c.id, c.secret)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.http.Do(request)
 	if err != nil {
-		return stored, 0, "", fmt.Errorf("send events: %w", err)
+		return fmt.Errorf("ask duckfunnel: %w", err)
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(response.Body, readBack))
 	if err != nil {
-		return stored, 0, "", fmt.Errorf("read the answer: %w", err)
+		return fmt.Errorf("read the answer: %w", err)
 	}
-	if response.StatusCode != http.StatusOK {
-		var refusal openapi.Refusal
-		if json.Unmarshal(answer, &refusal) == nil && refusal.Error != "" {
-			return stored, response.StatusCode, refusal.Error, nil
+	if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusNoContent {
+		if into == nil {
+			return nil
 		}
-		return stored, response.StatusCode, strings.TrimSpace(string(answer)), nil
+		if err := json.Unmarshal(answer, into); err != nil {
+			return fmt.Errorf("read the answer: %w", err)
+		}
+		return nil
 	}
-	if err := json.Unmarshal(answer, &stored); err != nil {
-		return stored, 0, "", fmt.Errorf("read the answer: %w", err)
+	reason := strings.TrimSpace(string(answer))
+	var refusal openapi.Refusal
+	if json.Unmarshal(answer, &refusal) == nil && refusal.Error != "" {
+		reason = refusal.Error
 	}
-	return stored, response.StatusCode, "", nil
+	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("duckfunnel answered %d: %s", response.StatusCode, reason)
+	}
+	return &Error{Status: response.StatusCode, Reason: reason}
 }
 
 func (e Event) wire() openapi.NewEvent {

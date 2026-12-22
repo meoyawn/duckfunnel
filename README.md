@@ -69,6 +69,8 @@ Or use an SDK, which never fails its program: it drops what it can't send, retri
   ```go
   client := duckfunnel.New(origin, id, secret, duckfunnel.Options{})
   result, err := client.Send(ctx, duckfunnel.Event{ID: "signed_up:" + userID, Name: "signed_up", Account: userID, Install: visitorID})
+  err = client.Here(ctx, duckfunnel.Presence{Account: userID, UserAgent: request.UserAgent()}) // once a minute while they are
+  err = client.Forget(ctx, duckfunnel.Person{Account: userID})                                 // when they delete their account
   ```
 
 - **Browser**, for pages with a `public` client: add `github:meoyawn/duckfunnel#vX.Y.Z&path:/sdk/browser` (TypeScript source, for bundlers). It sends with `fetch` keepalive or `sendBeacon`, with no preflight, so a page that is closing still sends: a public client's key goes in the URL as `?key=ID:SECRET`, which duckfunnel refuses for a server client. The page keeps its own visitor ID and hands the same one to its server at signup.
