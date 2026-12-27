@@ -73,12 +73,29 @@ Or use an SDK, which never fails its program: it drops what it can't send, retri
   err = client.Forget(ctx, duckfunnel.Person{Account: userID})                                 // when they delete their account
   ```
 
+- **TypeScript**, for a Node, Bun or Deno backend with a `server` client: add `github:meoyawn/duckfunnel#vX.Y.Z&path:/sdk/server` (TypeScript source, no dependencies). It does what the Go one does.
+
+  ```ts
+  const client = duckfunnel({ origin: "https://huh.example.com", client: { id, secret } })
+  const queue = client.queue()
+  queue.track({ id: `signed_up:${userID}`, name: "signed_up", account: userID, install: visitorID })
+  await client.forget({ account: userID })
+  ```
+
 - **Browser**, for pages with a `public` client: add `github:meoyawn/duckfunnel#vX.Y.Z&path:/sdk/browser` (TypeScript source, for bundlers). It sends with `fetch` keepalive or `sendBeacon`, with no preflight, so a page that is closing still sends: a public client's key goes in the URL as `?key=ID:SECRET`, which duckfunnel refuses for a server client. The page keeps its own visitor ID and hands the same one to its server at signup.
 
   ```ts
   const counter = duckfunnel({ origin: "https://huh.example.com", client: { id, secret }, install: () => visitorID })
   counter.page()
   counter.daily("app_active")
+  ```
+
+- **Dart**, for Flutter apps with a `public` client: a git dependency on this repository with `path: sdk/dart`. What it counts offline waits in a store of the app's, and goes once there is a connection, by the server's clock when the device's is off. `daily` counts someone active once a day, `here` says they have the app open, and `forget` deletes an install that opted out.
+
+  ```dart
+  final counter = Duckfunnel(Uri.parse('https://huh.example.com'), id: id, secret: secret, install: () => installID);
+  await counter.start();
+  counter.daily('app_opened');
   ```
 
 Ingest on a host of its own whose name no blocklist has, such as `huh.example.com`: ad blockers drop requests to `analytics.*`. Or generate a typed client from [api/openapi.yaml](api/openapi.yaml), for example with [oasmith](https://github.com/responsibleapi/oasmith).

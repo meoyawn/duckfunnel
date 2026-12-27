@@ -1,0 +1,13 @@
+{
+  "name": "duckfunnel-server",
+  "version": "0.2.0",
+  "description": "Sends a backend's events to a duckfunnel server.",
+  "license": "MIT",
+  "repository": "github:meoyawn/duckfunnel",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src"]
+}

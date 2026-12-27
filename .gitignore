@@ -7,3 +7,5 @@ web/dist/*
 *.sqlite
 *.test
 internal/openapi/
+.dart_tool/
+sdk/dart/pubspec.lock

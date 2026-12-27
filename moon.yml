@@ -22,24 +22,36 @@ tasks:
       Generate the server's and the SDKs' wire types from api/openapi.yaml with oasmith. The SDKs' are
       committed, since a program takes an SDK straight from this repository; the server's are not.
     inputs: ['@group(api)']
-    outputs: [internal/openapi/**/*, sdk/go/internal/openapi/**/*, sdk/browser/src/gen/**/*]
+    outputs:
+      - internal/openapi/**/*
+      - sdk/go/internal/openapi/**/*
+      - sdk/browser/src/gen/**/*
+      - sdk/server/src/gen/**/*
+      - sdk/dart/lib/src/gen/**/*
     script: |-
       set -euo pipefail
-      rm -rf internal/openapi sdk/go/internal/openapi sdk/browser/src/gen
+      rm -rf internal/openapi sdk/go/internal/openapi sdk/browser/src/gen sdk/server/src/gen sdk/dart/lib/src/gen
       oasmith --openapi api/openapi.yaml --mode types --lang go --out internal/openapi
       oasmith --openapi api/openapi.yaml --mode types --lang go --out sdk/go/internal/openapi
       oasmith --openapi api/openapi.yaml --mode types --lang typescript --out sdk/browser/src/gen
+      oasmith --openapi api/openapi.yaml --mode types --lang typescript --out sdk/server/src/gen
+      oasmith --openapi api/openapi.yaml --mode types --lang dart --out sdk/dart/lib/src/gen
     options:
       cache: true
   sdk-check:
-    description: Vet the Go SDK, typecheck the browser SDK, and see that their committed wire types are the contract's.
+    description: >-
+      Vet the Go SDK, typecheck the browser and server SDKs, analyze the Dart SDK, and see that their
+      committed wire types are the contract's.
     deps: [~:codegen, ~:web-install]
     inputs: ['@group(api)', 'sdk/**/*']
     script: |-
       set -euo pipefail
-      git diff --exit-code -- sdk/go/internal/openapi sdk/browser/src/gen
+      git diff --exit-code -- sdk/go/internal/openapi sdk/browser/src/gen sdk/server/src/gen sdk/dart/lib/src/gen
       (cd sdk/go && go vet ./...)
-      cd web && aube exec tsc --noEmit -p ../sdk/browser/tsconfig.json
+      (cd sdk/dart && dart pub get && dart analyze --fatal-infos)
+      cd web
+      aube exec tsc --noEmit -p ../sdk/browser/tsconfig.json
+      aube exec tsc --noEmit -p ../sdk/server/tsconfig.json
     options:
       cache: true
   web-install:
@@ -75,9 +87,9 @@ tasks:
     options:
       cache: true
   e2e:
-    description: Drive the real binary over HTTP.
+    description: Drive the real binary over HTTP, with the SDKs sending to it.
     deps: [~:codegen, ~:web]
-    inputs: ['@group(api)', '@group(go)', '@group(web)']
+    inputs: ['@group(api)', '@group(go)', '@group(web)', 'sdk/**/*']
     script: |-
       set -euo pipefail
       go test -count=1 -timeout=5m ./e2e
