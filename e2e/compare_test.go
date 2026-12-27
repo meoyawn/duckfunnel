@@ -195,6 +195,30 @@ func TestCompareCountsWhatFollowedTheStart(t *testing.T) {
 	}
 }
 
+// A day is a UTC day, from its first moment to its last, in whatever time zone the server's machine is.
+func TestCompareDaysAreUTC(t *testing.T) {
+	t.Parallel()
+	for _, zone := range []string{"Asia/Tokyo", "America/Los_Angeles"} {
+		t.Run(zone, func(t *testing.T) {
+			t.Parallel()
+			s := newStore(t, "TZ="+zone)
+			for who, at := range map[string]string{
+				"day-before": "2025-03-02T23:59:59Z", "first": "2025-03-03T00:00:00Z",
+				"last": "2025-03-03T23:59:59Z", "day-after": "2025-03-04T00:00:00Z",
+			} {
+				s.events(s.backend, object{"name": "signed_up", "account": who, "time": at})
+			}
+			for _, who := range []string{"first", "last"} {
+				s.events(s.backend, object{"name": "paid", "account": who, "time": "2025-03-04T12:00:00Z"})
+			}
+			got := compare(t, s.agentWithToken(), object{
+				"start": "signed_up", "goals": []string{"paid"}, "ranges": []object{days("2025-03-03", "2025-03-03")},
+			})
+			expect(t, "who signed up that day", got.Ranges[0].Finished.String(), "2 paid 2 1.00")
+		})
+	}
+}
+
 // 40 of 100 against 20 of 100 is no accident; 8 of 40 against 2 of 40 may be. Nobody yet is nothing to compare with.
 func TestCompareSaysWhatIsChance(t *testing.T) {
 	t.Parallel()

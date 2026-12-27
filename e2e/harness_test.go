@@ -54,13 +54,15 @@ func buildAndRun(m *testing.M) int {
 type server struct {
 	t       *testing.T
 	data    string
+	env     []string
 	address string
 	process *exec.Cmd
 }
 
-func newServer(t *testing.T) *server {
+// newServer starts one, with these environment variables on top of the tests' own.
+func newServer(t *testing.T, env ...string) *server {
 	t.Helper()
-	s := &server{t: t, data: t.TempDir()}
+	s := &server{t: t, data: t.TempDir(), env: env}
 	s.start()
 	t.Cleanup(func() { s.stop(syscall.SIGTERM) })
 	return s
@@ -70,6 +72,7 @@ func (s *server) start() {
 	s.t.Helper()
 	s.process = exec.CommandContext(context.Background(), binary, "serve", "--data", s.data, "--base", base,
 		"--listen", "127.0.0.1:0", "--trust-proxy")
+	s.process.Env = append(os.Environ(), s.env...)
 	logs, err := s.process.StderrPipe()
 	if err != nil {
 		s.t.Fatal(err)

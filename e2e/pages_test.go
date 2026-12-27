@@ -26,9 +26,9 @@ const storeConfig = `{
   ]}]
 }`
 
-func newStore(t *testing.T) *store {
+func newStore(t *testing.T, env ...string) *store {
 	t.Helper()
-	s := newServer(t)
+	s := newServer(t, env...)
 	made := &store{server: s, owner: s.owner()}
 	s.adminWith(storeConfig, "config")
 	made.web = s.client("web", "server")

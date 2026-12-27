@@ -61,8 +61,10 @@ func runQuery(ctx context.Context, path, query string) (*QueryAnswer, error) {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "SET lock_configuration = true"); err != nil {
-		return nil, fmt.Errorf("lock configuration: %w", err)
+	for _, setting := range []string{inUTC, "SET lock_configuration = true"} {
+		if _, err := conn.ExecContext(ctx, setting); err != nil {
+			return nil, fmt.Errorf("%s: %w", setting, err)
+		}
 	}
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {

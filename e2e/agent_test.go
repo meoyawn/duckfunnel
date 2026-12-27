@@ -281,6 +281,8 @@ func TestAgentSQL(t *testing.T) {
 		SELECT p.utm_source, e.amount, e.properties ->> 'plan', e."time"::DATE
 		FROM events AS e JOIN people AS p USING (person) WHERE e."name" = 'paid'`)
 	expect(t, "a question across both tables", rows, `[["newsletter",900,"pro","2026-11-02"]]`)
+	rows, _ = query(t, agent, `SELECT "time"::TIMESTAMPTZ FROM events WHERE "name" = 'paid'`)
+	expect(t, "a time is in UTC, whatever the machine's time zone", rows, `[["2026-11-02T10:00:00Z"]]`)
 
 	secret := filepath.Join(s.data, "control.sqlite")
 	for _, sql := range []string{

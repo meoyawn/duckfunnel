@@ -27,6 +27,9 @@ const (
 	openTimeout   = 30 * time.Second
 	snapshotsPath = "snapshots"
 	backupsPath   = "backups"
+	// inUTC has DuckDB read a TIMESTAMP, which every time here is, as UTC when it meets a time with a time zone, such
+	// as now() or a parameter whose type it can't tell. Left alone, it takes the machine's time zone.
+	inUTC = "SET GLOBAL TimeZone = 'UTC'"
 )
 
 //go:embed schema.sql
@@ -83,6 +86,7 @@ func prepare(ctx context.Context, db *sql.DB, directory string) (*sql.Conn, erro
 		return nil, err
 	}
 	settings := []string{
+		inUTC,
 		"SET memory_limit = '" + memoryLimit + "'",
 		"SET threads = " + threads,
 		"SET preserve_insertion_order = false",
