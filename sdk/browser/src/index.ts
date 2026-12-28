@@ -11,7 +11,7 @@
 // for a public client, whose secret is published anyway.
 //
 // For bundlers: the package is its TypeScript source.
-import type { NewEvent } from "./gen/types.ts"
+import type { Forget, NewEvent } from "./gen/types.ts"
 
 export type Properties = { [key: string]: string | number | boolean }
 
@@ -48,6 +48,11 @@ export type Duckfunnel = {
    * active, as `activeEvents` of the project's config.
    */
   daily(name: string): void
+  /**
+   * Deletes everything `install` sent, and what still waits. False when it couldn't: ask again later.
+   * It works when `allowed` says no, since that is often why.
+   */
+  forget(install: string): Promise<boolean>
   /** Sends what waits, now. */
   flush(): Promise<void>
 }
@@ -79,13 +84,19 @@ type Waiting = { event: NewEvent; tries: number }
 export function duckfunnel(options: Options): Duckfunnel {
   const inBrowser = typeof window !== "undefined" && typeof document !== "undefined"
   const send = options.fetch ?? (typeof fetch === "function" ? fetch.bind(globalThis) : undefined)
-  const endpoint = new URL("/v1/in", options.origin)
-  endpoint.searchParams.set("key", `${options.client.id}:${options.client.secret}`)
+  const at = (path: string): string => {
+    const url = new URL(path, options.origin)
+    url.searchParams.set("key", `${options.client.id}:${options.client.secret}`)
+    return url.href
+  }
+  const endpoint = at("/v1/in")
   const allowed = options.allowed ?? (() => true)
   const gatherMs = options.gatherMs ?? 2000
   let waiting: Waiting[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
   let backoffMs = 0
+  /** Done when everything on its way has arrived, or is lost. */
+  let sending: Promise<unknown> = Promise.resolve()
 
   const schedule = (afterMs = gatherMs) => {
     if (timer === undefined) timer = setTimeout(() => void flush(false), afterMs)
@@ -103,12 +114,12 @@ export function duckfunnel(options: Options): Duckfunnel {
     const body = JSON.stringify({ events: batch.map((each) => each.event) })
     if (closing && typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
       // A string is text/plain: nothing for a browser to ask about first.
-      if (navigator.sendBeacon(endpoint.href, body)) return
+      if (navigator.sendBeacon(endpoint, body)) return
     }
     let status = 0
     try {
       if (send === undefined) return
-      const response = await send(endpoint.href, {
+      const response = await send(endpoint, {
         method: "POST",
         body,
         keepalive: body.length < KEEPALIVE_BYTES,
@@ -138,7 +149,13 @@ export function duckfunnel(options: Options): Duckfunnel {
     }
   }
 
-  const flush = async (closing: boolean): Promise<void> => {
+  const flush = (closing: boolean): Promise<void> => {
+    const sent = sendAll(closing)
+    sending = Promise.allSettled([sending, sent]).then(() => undefined)
+    return sent
+  }
+
+  const sendAll = async (closing: boolean): Promise<void> => {
     clearTimeout(timer)
     timer = undefined
     if (!allowed()) {
@@ -165,6 +182,30 @@ export function duckfunnel(options: Options): Duckfunnel {
   })
 
   const counted = new Set<string>()
+
+  const forget = async (install: string): Promise<boolean> => {
+    // What waits has no install until it goes: until now it was this one's.
+    waiting = waiting.filter((each) => (each.event.install ?? install) !== install)
+    counted.clear()
+    // What is on its way would arrive after the deletion, and stay.
+    await sending
+    waiting = waiting.filter((each) => each.event.install !== install)
+    const body: Forget = { install }
+    try {
+      if (send === undefined) return false
+      const response = await send(at("/v1/forget"), {
+        method: "POST",
+        body: JSON.stringify(body),
+        keepalive: true,
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      })
+      return response.ok
+    } catch {
+      return false
+    }
+  }
+
   const daily = (name: string) => {
     const check = () => {
       const install = options.install()
@@ -200,6 +241,7 @@ export function duckfunnel(options: Options): Duckfunnel {
     },
     track: (name, properties, trackOptions) => add(event(name, properties, trackOptions)),
     daily,
+    forget,
     flush: () => flush(false),
   }
 }

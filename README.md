@@ -82,7 +82,7 @@ Or use an SDK, which never fails its program: it drops what it can't send, retri
   await client.forget({ account: userID })
   ```
 
-- **Browser**, for pages with a `public` client: add `github:meoyawn/duckfunnel#vX.Y.Z&path:/sdk/browser` (TypeScript source, for bundlers). It sends with `fetch` keepalive or `sendBeacon`, with no preflight, so a page that is closing still sends: a public client's key goes in the URL as `?key=ID:SECRET`, which duckfunnel refuses for a server client. The page keeps its own visitor ID and hands the same one to its server at signup.
+- **Browser**, for pages with a `public` client: add `github:meoyawn/duckfunnel#vX.Y.Z&path:/sdk/browser` (TypeScript source, for bundlers). It sends with `fetch` keepalive or `sendBeacon`, with no preflight, so a page that is closing still sends: a public client's key goes in the URL as `?key=ID:SECRET`, which duckfunnel refuses for a server client. The page keeps its own visitor ID and hands the same one to its server at signup. `forget` deletes a visitor who opted out.
 
   ```ts
   const counter = duckfunnel({ origin: "https://huh.example.com", client: { id, secret }, install: () => visitorID })
