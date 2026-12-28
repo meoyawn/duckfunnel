@@ -574,6 +574,57 @@ func TestForget(t *testing.T) {
 	expect(t, "who visited", steps[0].Everyone, 0)
 }
 
+// How someone came is what their visits say, so it goes with the visits they take back, and what they did with an
+// account stays.
+func TestForgetVisits(t *testing.T) {
+	t.Parallel()
+	s := newShop(t)
+	site := s.client("site", "public", "page_viewed")
+	now := time.Now().UTC()
+	ago := func(hours int) string { return now.Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339) }
+	browsers := []string{"laptop", "desktop", "phone"}
+	for i, browser := range browsers {
+		s.events(site, object{
+			"name": "page_viewed", "install": browser, "country": []string{"DE", "FR", "IT"}[i], "time": ago(9 - i),
+			"url":      "https://shop.test/" + browser + "?utm_campaign=launch&utm_source=" + browser,
+			"referrer": "https://blog.example.org/",
+		})
+	}
+	for i, browser := range browsers {
+		s.events(s.backend, object{"name": "signed_in", "account": "a1", "install": browser, "time": ago(5 - i)})
+	}
+
+	type origin struct {
+		FirstSeen                                             string
+		Channel, Source, Campaign, Referrer, Landing, Country *string
+	}
+	came := func() string {
+		one := read[origin](s.owner, "/api/people/"+s.person("a1").ID)
+		text, err := json.Marshal(one)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	by := func(browser, country string, hours int) string {
+		return fmt.Sprintf(`{"FirstSeen":%q,"Channel":"referral","Source":%q,"Campaign":"launch",`+
+			`"Referrer":"blog.example.org","Landing":"/%s","Country":%q}`, ago(hours), browser, browser, country)
+	}
+	expect(t, "with every visit", came(), by("laptop", "DE", 9))
+	for _, step := range []struct{ forgotten, what, want string }{
+		{"desktop", "without a later visit", by("laptop", "DE", 9)},
+		{"laptop", "without the first visit", by("phone", "IT", 7)},
+		{"phone", "without any visit", fmt.Sprintf(`{"FirstSeen":%q,"Channel":null,"Source":null,"Campaign":null,`+
+			`"Referrer":null,"Landing":null,"Country":null}`, ago(5))},
+	} {
+		got := s.send(site, "/v1/forget", object{"install": step.forgotten})
+		expect(t, "forgetting the "+step.forgotten, got.status, http.StatusNoContent)
+		expect(t, step.what, came(), step.want)
+	}
+	expectJSON(t, "what they did with an account", s.person("a1").Events,
+		`[{"Name":"signed_in"},{"Name":"signed_in"},{"Name":"signed_in"}]`)
+}
+
 // The team's own activity can be taken out of the reports.
 func TestHiddenPeople(t *testing.T) {
 	t.Parallel()

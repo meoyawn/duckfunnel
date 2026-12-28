@@ -272,28 +272,46 @@ func (w *Warehouse) Forget(ctx context.Context, alias Alias) error {
 	return w.snapshots.drop()
 }
 
-// ForgetInstall deletes what one source sent about one install, and the install's link to a person.
+// ForgetInstall deletes what one source sent about one install, the install's link to a person, and what only those
+// events said about them, such as how they came.
 func (w *Warehouse) ForgetInstall(ctx context.Context, source, install string) error {
-	err := w.change(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM events WHERE install = ? AND source = ?", install, source); err != nil {
-			return fmt.Errorf("forget install events: %w", err)
-		}
+	steps := []struct {
+		query string
+		args  []any
+	}{
+		{`CREATE OR REPLACE TEMP TABLE told AS
+		  SELECT DISTINCT coalesce(m.into_person, e.person) AS person
+		  FROM events AS e LEFT JOIN merges AS m ON m.person = e.person
+		  WHERE e.install = ? AND e.source = ?`, []any{install, source}},
+		{`DELETE FROM events WHERE install = ? AND source = ?`, []any{install, source}},
 		// Other sources' events stay, as what the person did with an account, without the install.
-		if _, err := tx.ExecContext(ctx, "UPDATE events SET install = NULL WHERE install = ?", install); err != nil {
-			return fmt.Errorf("forget install on other events: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM aliases WHERE kind = ? AND "value" = ?`, domain.AliasInstall().String(), install); err != nil {
-			return fmt.Errorf("forget install alias: %w", err)
-		}
-		_, err := tx.ExecContext(ctx, `
-			DELETE FROM people WHERE id NOT IN (SELECT person FROM aliases)
-			AND id NOT IN (
-			  SELECT coalesce(m.into_person, e.person) FROM events AS e LEFT JOIN merges AS m ON m.person = e.person
-			)`)
-		if err != nil {
-			return fmt.Errorf("forget emptied people: %w", err)
+		{`UPDATE events SET install = NULL WHERE install = ?`, []any{install}},
+		{`DELETE FROM aliases WHERE kind = ? AND "value" = ?`, []any{domain.AliasInstall().String(), install}},
+		{`DELETE FROM people WHERE id NOT IN (SELECT person FROM aliases)
+		  AND id NOT IN (
+		    SELECT coalesce(m.into_person, e.person) FROM events AS e LEFT JOIN merges AS m ON m.person = e.person
+		  )`, nil},
+		// The rest are who they would be, had those events never come: see observe.
+		{`UPDATE people SET first_seen = k.first_seen, touched = k.first."time",
+		    channel = k.first.channel, referrer = k.first.referrer, utm_source = k.first.utm_source,
+		    utm_medium = k.first.utm_medium, utm_campaign = k.first.utm_campaign, utm_term = k.first.utm_term,
+		    utm_content = k.first.utm_content, landing = k.first.path, country = k.country
+		  FROM (
+		    SELECT t.person, min(e."time") AS first_seen, arg_min(e.country, e.received) AS country,
+		      arg_min(e, e."time") FILTER (e.channel IS NOT NULL) AS first
+		    FROM events AS e
+		    LEFT JOIN merges AS m ON m.person = e.person
+		    JOIN told AS t ON t.person = coalesce(m.into_person, e.person)
+		    GROUP BY t.person
+		  ) AS k
+		  WHERE people.id = k.person`, nil},
+		{`DROP TABLE told`, nil},
+	}
+	err := w.change(ctx, func(tx *sql.Tx) error {
+		for _, step := range steps {
+			if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
+				return fmt.Errorf("forget install: %w", err)
+			}
 		}
 		return nil
 	})
