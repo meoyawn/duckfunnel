@@ -34,6 +34,7 @@ func main() {
 		duckfunnel.Event{ID: "bad:a1", Name: "Not snake case", Account: "a1"},
 		duckfunnel.Event{
 			ID: "paid:in_1", Name: "paid", Time: joined.Add(time.Hour), Account: "a1", Amount: 1900, Currency: "usd",
+			OS: "windows", AppVersion: "1.4.2",
 		},
 		duckfunnel.Event{ID: "signed_up:a1", Name: "signed_up", Time: joined, Account: "a1"},
 	)

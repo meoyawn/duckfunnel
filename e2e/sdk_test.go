@@ -19,7 +19,8 @@ type sdkResult struct {
 }
 
 // A backend's SDK sends history with the times it happened, sends one ID once, refuses one bad event alone instead of
-// its whole batch, and a queue sends what waits when it closes. It says who is here, and forgets who it is asked to.
+// its whole batch, and a queue sends what waits when it closes. It says which app an event came from, who is here, and
+// forgets who it is asked to.
 // Each SDK's example does the same, and prints what became of it.
 func TestBackendSDKs(t *testing.T) {
 	t.Parallel()
@@ -67,6 +68,8 @@ func tryBackendSDK(t *testing.T, program string, args ...string) {
 	if at < 0 || person[at].Time != "2025-03-03T11:00:00Z" || person[at].Amount == nil || *person[at].Amount != 1900 {
 		t.Fatalf("the payment, back then: %+v", person)
 	}
+	expect(t, "the system of the app they paid in", person[at].OS, "windows")
+	expect(t, "its version", person[at].AppVersion, "1.4.2")
 }
 
 func expectResults(t *testing.T, what, line string, want ...sdkResult) {
@@ -81,8 +84,8 @@ func expectResults(t *testing.T, what, line string, want ...sdkResult) {
 }
 
 type personEvent struct {
-	Time, Name string
-	Amount     *int64
+	Time, Name, OS, AppVersion string
+	Amount                     *int64
 }
 
 func (s *shop) history(id string) []personEvent {

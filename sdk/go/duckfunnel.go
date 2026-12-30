@@ -67,6 +67,9 @@ type Event struct {
 	// UserAgent is the browser's, when the event is a browser's. Never the program's own: duckfunnel drops events
 	// whose user agent is a bot's or a library's, such as Go-http-client.
 	UserAgent string
+	// OS is the system of the app someone used, when the event is an app's: ios, android, macos, windows, linux or
+	// chromeos. AppVersion is that app's.
+	OS, AppVersion string
 	// Country is two capital letters, such as DE.
 	Country string
 	// Amount is money paid, in the currency's minor unit, sent when Currency is set, such as usd.
@@ -295,7 +298,11 @@ func (e Event) wire() openapi.NewEvent {
 	wire := openapi.NewEvent{
 		Id: e.ID, Name: e.Name, Account: given(e.Account), Email: given(e.Email), Install: given(e.Install),
 		Visitor: given(e.Visitor), Url: given(e.URL), Referrer: given(e.Referrer), UserAgent: given(e.UserAgent),
-		Country: given(e.Country), Currency: given(e.Currency),
+		Country: given(e.Country), Currency: given(e.Currency), AppVersion: given(e.AppVersion),
+	}
+	if e.OS != "" {
+		system := openapi.System(e.OS)
+		wire.Os = &system
 	}
 	if !e.Time.IsZero() {
 		at := e.Time.UTC().Format(time.RFC3339Nano)

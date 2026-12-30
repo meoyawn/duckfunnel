@@ -13,7 +13,10 @@ const sent = await client.send(
   [
     { id: "signed_up:a1", name: "signed_up", time: new Date(joined), account: "a1", install: "browser-1" },
     { id: "bad:a1", name: "Not snake case", account: "a1" },
-    { id: "paid:in_1", name: "paid", time: new Date(joined + 3_600_000), account: "a1", amount: 1900, currency: "usd" },
+    {
+      id: "paid:in_1", name: "paid", time: new Date(joined + 3_600_000), account: "a1", amount: 1900, currency: "usd",
+      os: "windows", app_version: "1.4.2",
+    },
     { id: "signed_up:a1", name: "signed_up", time: new Date(joined), account: "a1" },
   ],
   { signal },
